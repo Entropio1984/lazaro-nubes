@@ -1368,6 +1368,7 @@ class Iconos:
         self.registro = Registro()
         self.mirones = Mirones()
         self.vigias = {}              # raíz -> Vigia
+        self.parados = {}             # raíz -> el último que se detuvo (quizá esté terminando)
         self.fallos = {}              # raíz -> (cuántos seguidos, cuándo volver a intentarlo)
         self.sincronizando = set()
         self.limpiando = set()
@@ -1392,6 +1393,7 @@ class Iconos:
 
     def _mostrar(self, cliente, ruta):
         """Un Dolphin está mostrando esa carpeta."""
+        ruta = os.path.normpath(ruta)
         for raiz, vigia in self.vigias.items():
             if (ruta + "/").startswith(raiz + "/"):
                 vigia.avisar("mostrar", (ruta[len(raiz) + 1:], cliente))
@@ -1407,7 +1409,7 @@ class Iconos:
             if vigia.is_alive() and trabajar and raiz in actuales:
                 continue
             vigia.parar()
-            del self.vigias[raiz]
+            self.parados[raiz] = self.vigias.pop(raiz)
             if self.canal:
                 self.canal.raiz(raiz, False)
             if vigia.fallo:                          # cada vez se espera más antes de insistir
@@ -1461,6 +1463,9 @@ class Iconos:
             threading.Thread(target=self._limpiar, args=(tarea, raiz), daemon=True).start()
 
     def _limpiar(self, tarea, raiz):
+        vigia = self.parados.pop(raiz, None)
+        if vigia:
+            vigia.join(10)                           # que no ponga uno después de quitarlos
         try:
             tarea(raiz)
         finally:
@@ -1490,13 +1495,14 @@ class Iconos:
             montajes = nr.montajes_actuales()
 
             def trabajo():
+                for vigia in self.vigias.values():
+                    vigia.join(max(0, limite - time.monotonic()))
                 for raiz, _nombre, montada in self.registro.lista():
                     if raiz in montajes or not montada:
                         self._quitar_todos(raiz, limite)
             hilo = threading.Thread(target=trabajo, daemon=True)
             hilo.start()
             hilo.join(espera + 1)
-        self.vigias = {}
         self.registro.guardar()
 
     # ---------------------- copias fuera de la nube ----------------------

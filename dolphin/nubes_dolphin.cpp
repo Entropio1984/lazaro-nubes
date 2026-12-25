@@ -153,7 +153,7 @@ private:
     {
         const int corte = ruta.lastIndexOf(QLatin1Char('/'));
         const auto carpeta = m_carpetas.find(ruta.left(corte));
-        if (carpeta == m_carpetas.end()) {
+        if (carpeta == m_carpetas.end() || !enUnaNube(carpeta.key())) {
             return;
         }
         const QString nombre = ruta.mid(corte + 1);

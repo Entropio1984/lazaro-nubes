@@ -1354,12 +1354,12 @@ def faltas_iconos(exploradores):
     try:
         import nubes_iconos
     except ImportError:
-        return ["falta nubes_iconos.py"]
+        return ["Falta nubes_iconos.py."]
     faltas = []
     if set(exploradores) & nubes_iconos.CON_EMBLEMAS and not nubes_iconos.disponible():
-        faltas.append("falta gvfs")
+        faltas.append("Falta gvfs.")
     if "dolphin" in exploradores and not nubes_iconos.complemento_dolphin():
-        faltas.append("a Dolphin le falta su complemento (./instalar.sh --dolphin)")
+        faltas.append("A Dolphin le falta su complemento (./instalar.sh --dolphin).")
     return faltas
 
 
@@ -1723,7 +1723,7 @@ def iniciar_interfaz():
                  ", ".join(n for _, n in exploradores) or "Ninguno conocido detectado",
                  "Las nubes montadas se añaden a la barra lateral de tu explorador."),
                 ("Íconos de estado en los archivos", not sin_iconos,
-                 "; ".join(sin_iconos) + ". Lo demás funciona igual." if sin_iconos else "Disponibles",
+                 " ".join(sin_iconos + ["Lo demás funciona igual."]) if sin_iconos else "Disponibles",
                  "Un ícono sobre cada archivo dice si está sincronizado, solo en la nube o solo en "
                  "este equipo. Los muestran Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt, y "
                  "Dolphin con un complemento."),
