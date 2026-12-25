@@ -519,9 +519,10 @@ class Bandeja:
             dejar_de_vigilar=self.dejar_de_vigilar,
             otra_peticion=self._otra_peticion)
         self.motor.iniciar_vigilancia()
-        if nubes_iconos and nubes_iconos.disponible():
+        if nubes_iconos:
             try:
-                self.iconos = nubes_iconos.Iconos(self.bus, lambda n: n in self.motor.en_curso)
+                self.iconos = nubes_iconos.Iconos(self.bus, lambda n: n in self.motor.en_curso,
+                                                  self._actualizar_iconos)
             except OSError as e:
                 print("Sin íconos en los archivos:", e, file=sys.stderr)
         if self.ajustes.get("equipo_compartido"):
@@ -803,7 +804,7 @@ class Bandeja:
                         "accion": lambda v=valor: self.cambiar_velocidad(v)}
                        for etiqueta, valor in nr.LIMITES_VELOCIDAD]},
         ]
-        if self.iconos:
+        if self.iconos and self.iconos.sirven():
             activos = bool(self.ajustes.get("iconos_archivos", True))
             menu.append({
                 "texto": "Íconos en los archivos", "icono": nubes_iconos.EMBLEMAS["sincronizado"],
@@ -961,10 +962,11 @@ class Bandeja:
 
     def salir(self, fin_de_sesion=False):
         self.motor.detener_procesos(signal.SIGINT, esperar=20)
-        if self.iconos:
+        iconos, self.iconos = self.iconos, None      # que nada los vuelva a poner
+        if iconos:
             # Al cerrarlo a mano también se quitan los íconos de los archivos: sin este
             # programa nadie los pondría al día
-            self.iconos.cerrar(quitar_iconos=not fin_de_sesion)
+            iconos.cerrar(quitar_iconos=not fin_de_sesion)
         self.bucle.quit()
         return False
 

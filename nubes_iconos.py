@@ -12,7 +12,8 @@ Cada archivo y carpeta de tus nubes lleva encima un ícono pequeño que dice dó
 Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt ya saben dibujar «emblemas»: los que
 cada archivo tenga anotados en gvfs (atributo metadata::emblems). Aquí se averigua el
 estado y se anota; no se cambia ningún archivo ni se sube nada a la nube. Dolphin no mira
-esas anotaciones.
+esas anotaciones: para él hay un complemento aparte (carpeta «dolphin») que pregunta el
+estado por un canal local.
 
 De dónde sale el estado:
 - Nube montada: por cada archivo que se abre, rclone apunta en ~/.cache/rclone/vfsMeta qué
@@ -35,13 +36,14 @@ import os
 import queue
 import re
 import select
+import socket
 import stat
 import struct
 import sys
 import threading
 import time
 from collections import Counter, OrderedDict, namedtuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 DIR_APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DIR_APP)
@@ -90,6 +92,7 @@ AGRUPAR = 0.4                # segundos que se juntan los cambios antes de atend
 REPETIR = 2.0                # como mucho se repasa una carpeta entera cada tanto
 MAX_VIGILADAS = 400          # carpetas vigiladas por nube (el kernel tiene un límite)
 MAX_DUDOSAS = 64             # carpetas recién abiertas que se siguen a la vez
+MAX_DOLPHIN = 40             # carpetas por nube que se atienden para Dolphin
 MAX_DE_UN_PROGRAMA = 1000    # quien vigila más carpetas que estas es un buscador de archivos
 MAX_CACHE = 1000             # carpetas de la caché de rclone que se vigilan
 MAX_REGISTRO = 1000          # carpetas marcadas que se recuerdan por nube
@@ -511,22 +514,21 @@ class FuenteMontada:
 def _preguntar_rclone(nombre, orden, espera=3):
     """Respuesta de la nube montada por su canal de control (el de la precarga), o {}."""
     import http.client
-    import socket
 
-    class Canal(http.client.HTTPConnection):
+    class Conexion(http.client.HTTPConnection):
         def connect(self):
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(espera)
             self.sock.connect(nr.socket_control(nombre))
-    canal = Canal("localhost")
+    conexion = Conexion("localhost")
     try:
-        canal.request("POST", "/" + orden, body="{}",
-                      headers={"Content-Type": "application/json"})
-        return json.loads(canal.getresponse().read().decode("utf-8", "replace"))
+        conexion.request("POST", "/" + orden, body="{}",
+                         headers={"Content-Type": "application/json"})
+        return json.loads(conexion.getresponse().read().decode("utf-8", "replace"))
     except (OSError, ValueError, http.client.HTTPException):
         return {}
     finally:
-        canal.close()
+        conexion.close()
 
 
 # ==========================================================================
@@ -784,6 +786,142 @@ class Registro:
 
 
 # ==========================================================================
+#  Canal con el complemento de Dolphin
+# ==========================================================================
+
+def complemento_dolphin():
+    """Archivo del complemento de Dolphin si está instalado, o None."""
+    import glob
+    lugares = [d for d in os.environ.get("QT_PLUGIN_PATH", "").split(":") if d]
+    lugares += ["/usr/lib*/qt6/plugins", "/usr/lib/*/qt6/plugins", "/usr/local/lib*/qt6/plugins",
+                "/usr/local/lib/*/qt6/plugins"]
+    for lugar in lugares:
+        for archivo in glob.glob(os.path.join(lugar, "kf6", "overlayicon", "nubes_dolphin.so")):
+            return archivo
+    return None
+
+
+def _codificar(ruta):
+    return quote(ruta, errors="surrogateescape")
+
+
+class Cliente:
+    """Un Dolphin conectado. Lo que se le cuenta se junta y se envía de una vez."""
+
+    def __init__(self, conexion):
+        self.conexion = conexion
+        self.recibido = b""
+        self.por_enviar = []
+        self.candado = threading.Lock()
+
+    def decir(self, *palabras):
+        with self.candado:
+            self.por_enviar.append(" ".join(palabras) + "\n")
+
+    def enviar(self):
+        with self.candado:
+            texto, self.por_enviar = "".join(self.por_enviar), []
+            if texto and self.conexion:
+                try:
+                    self.conexion.sendall(texto.encode("ascii"))
+                except OSError:               # se cerró, o lleva segundos sin contestar
+                    self._colgar()
+
+    def _colgar(self):
+        try:
+            self.conexion.shutdown(socket.SHUT_RDWR)    # el bucle principal lo dará de baja
+        except OSError:
+            pass
+
+
+class Canal:
+    """Conversación con el complemento de Dolphin: una orden por línea, con las rutas
+    escritas como en las direcciones web (%20). Solo este usuario puede abrir el canal.
+
+      Dolphin → carpeta RUTA         está mostrando esa carpeta
+      Dolphin ← raiz RUTA            ahí hay una nube
+      Dolphin ← sin RUTA             ya no la hay
+      Dolphin ← estado ESTADO RUTA   cómo está un archivo (y otra vez cada vez que cambia)
+      Dolphin ← olvida RUTA          ya no se atiende esa carpeta: si vuelve, que pregunte
+    """
+
+    def __init__(self, pedido, conectado):
+        self.pedido, self.conectado = pedido, conectado
+        self.clientes = []
+        self.raices = set()
+        self.ruta = os.path.join(nr.asegurar_dir(nr.DIR_EJEC), "iconos.sock")
+        try:
+            os.unlink(self.ruta)              # quedó de una sesión anterior
+        except OSError:
+            pass
+        self.escucha = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.escucha.bind(self.ruta)
+        os.chmod(self.ruta, 0o600)
+        self.escucha.listen(8)
+        self.escucha.setblocking(False)
+        self.aviso = GLib.io_add_watch(self.escucha.fileno(), GLib.IO_IN, self._llega)
+
+    def _llega(self, *_):
+        try:
+            conexion, _direccion = self.escucha.accept()
+        except OSError:
+            return True
+        conexion.settimeout(3)
+        cliente = Cliente(conexion)
+        self.clientes.append(cliente)
+        GLib.io_add_watch(conexion.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                          self._lee, cliente)
+        for raiz in self.raices:
+            cliente.decir("raiz", _codificar(raiz))
+        cliente.enviar()
+        self.conectado()
+        return True
+
+    def _lee(self, _fd, _condicion, cliente):
+        try:
+            datos = cliente.conexion.recv(65536)
+        except OSError:
+            datos = b""
+        if not datos or len(cliente.recibido) > 1000000:
+            self.clientes.remove(cliente)
+            with cliente.candado:
+                cliente.conexion.close()
+                cliente.conexion = None
+            return False
+        *lineas, cliente.recibido = (cliente.recibido + datos).split(b"\n")
+        for linea in lineas:
+            orden, _, ruta = linea.decode("ascii", "replace").partition(" ")
+            if orden == "carpeta" and ruta:
+                self.pedido(cliente, unquote(ruta, errors="surrogateescape"))
+        return True
+
+    def raiz(self, raiz, hay):
+        """Avisa de que una nube apareció o se fue."""
+        (self.raices.add if hay else self.raices.discard)(raiz)
+        for cliente in self.clientes:
+            cliente.decir("raiz" if hay else "sin", _codificar(raiz))
+            cliente.enviar()
+
+    def cerrar(self):
+        for raiz in list(self.raices):
+            self.raiz(raiz, False)
+        GLib.source_remove(self.aviso)
+        self.escucha.close()
+        try:
+            os.unlink(self.ruta)
+        except OSError:
+            pass
+
+
+class Suscripcion:
+    """Una carpeta que muestra Dolphin."""
+
+    def __init__(self):
+        self.clientes = set()
+        self.estados = {}                     # nombre -> lo último que se le contó
+
+
+# ==========================================================================
 #  Vigía: mantiene al día los íconos de una nube
 # ==========================================================================
 
@@ -792,10 +930,10 @@ class Vigia(threading.Thread):
 
     MASCARA = CAMBIOS | IN_OPEN | IN_MOVE_SELF
 
-    def __init__(self, nombre, raiz, fuente, registro, mirones):
+    def __init__(self, nombre, raiz, fuente, registro, mirones, con_gvfs=True):
         super().__init__(name="iconos-" + nombre, daemon=True)
         self.nombre, self.raiz, self.fuente = nombre, raiz, fuente
-        self.registro, self.mirones = registro, mirones
+        self.registro, self.mirones, self.con_gvfs = registro, mirones, con_gvfs
         self.montada = isinstance(fuente, FuenteMontada)
         self.buzon = queue.Queue()
         self.candado = threading.Lock()
@@ -807,7 +945,8 @@ class Vigia(threading.Thread):
         self.wds = OrderedDict()      # carpeta -> vigilancia
         self.temporales = set()       # vigiladas solo mientras se sabe si están en pantalla
         self.dudosas = OrderedDict()  # recién abiertas -> (cuándo mirar, intento)
-        self.visibles = set()
+        self.visibles = set()         # las muestra un explorador que lee gvfs
+        self.suscritas = OrderedDict()    # las muestra Dolphin: carpeta -> Suscripcion
         self.por_marcar = OrderedDict()
         self.por_vigilar = []
         self.repasadas = {}           # carpeta -> cuándo se repasó entera
@@ -858,6 +997,8 @@ class Vigia(threading.Thread):
     def _arrancar(self):
         self._vigilar("")
         self.fuente.preparar(self.ino)
+        if not self.con_gvfs:
+            return                    # solo está Dolphin, que dice qué carpetas muestra
         # Las carpetas a las que se puede entrar directamente, sin pasar por las de encima
         # (el kernel solo avisa de lo que se vigila): marcadores, las últimas y las que
         # tienen algo descargado. De una en una y después de lo que ya esté en pantalla,
@@ -910,6 +1051,8 @@ class Vigia(threading.Thread):
                 self._cambio(dato[len(self.raiz) + 1:])
             elif que == "anotado" and dato in self.nuevos:
                 self._cambio(dato)
+            elif que == "mostrar":
+                self._suscribir(*dato)
             elif que == "todo":
                 self.todo = True
         descontadas = set()
@@ -952,8 +1095,28 @@ class Vigia(threading.Thread):
                     self.nuevos.popitem(last=False)
             self._cambio(rel)
 
+    def _suscribir(self, rel, cliente):
+        """Dolphin está mostrando esa carpeta."""
+        if not self._vigilar(rel):
+            return                                   # ya no está
+        suscripcion = self.suscritas.setdefault(rel, Suscripcion())
+        self.suscritas.move_to_end(rel)
+        if cliente not in suscripcion.clientes:
+            for nombre, estado in suscripcion.estados.items():
+                self._decir(cliente, os.path.join(rel, nombre), estado)
+            suscripcion.clientes.add(cliente)
+        self.por_marcar[rel] = None
+        self.por_marcar.move_to_end(rel)
+        if len(self.suscritas) > MAX_DOLPHIN:
+            # No avisa cuando deja una carpeta: se sueltan las más viejas que no esté mostrando
+            vistas = self._a_la_vista(self.suscritas) | {rel}
+            for vieja in [c for c in self.suscritas if c not in vistas][:MAX_DOLPHIN // 2]:
+                self._soltar(vieja)
+
     def _abierta(self, rel):
         """Alguien abrió esa carpeta: se mira enseguida si es un explorador."""
+        if not self.con_gvfs and rel not in self.suscritas:
+            return
         if rel not in self.wds:
             if not self._vigilar(rel):
                 return
@@ -972,8 +1135,11 @@ class Vigia(threading.Thread):
         self.cambiados.add(rel)
 
     # ----------------------- carpetas que se vigilan -----------------------
+    def _ruta(self, rel):
+        return os.path.join(self.raiz, rel) if rel else self.raiz
+
     def _vigilar(self, rel):
-        wd = self.ino.vigilar(os.path.join(self.raiz, rel) if rel else self.raiz, self.MASCARA)
+        wd = self.ino.vigilar(self._ruta(rel), self.MASCARA)
         if wd is None:
             if not rel:
                 raise OSError("no se puede vigilar " + self.raiz)
@@ -986,7 +1152,7 @@ class Vigia(threading.Thread):
         self.wds.move_to_end(rel)
         if len(self.wds) > MAX_VIGILADAS:
             for vieja in self.wds:
-                if vieja and vieja not in self.visibles and vieja not in self.dudosas:
+                if vieja and vieja not in self._mostradas() and vieja not in self.dudosas:
                     self._soltar(vieja)
                     break
         return True
@@ -997,6 +1163,11 @@ class Vigia(threading.Thread):
             donde.discard(rel)
         for donde in (self.dudosas, self.por_marcar, self.repasadas):
             donde.pop(rel, None)
+        suscripcion = self.suscritas.pop(rel, None)
+        if suscripcion:
+            for cliente in suscripcion.clientes:
+                cliente.decir("olvida", _codificar(self._ruta(rel)))
+                cliente.enviar()
 
     def _soltar(self, rel):
         wd = self.wds.get(rel)
@@ -1017,12 +1188,13 @@ class Vigia(threading.Thread):
 
     def _mirar(self, carpetas):
         """Decide si las carpetas recién abiertas están en pantalla."""
-        vistas = self._a_la_vista(carpetas)
+        vistas = self._a_la_vista(carpetas) if self.con_gvfs else set()
         for rel in carpetas:
             _, intento = self.dudosas.pop(rel, (0, len(PAUSAS)))
-            if rel in vistas:
+            if rel in vistas or rel in self.suscritas:
                 self.temporales.discard(rel)
-                self.visibles.add(rel)
+                if rel in vistas:
+                    self.visibles.add(rel)
                 self.por_marcar[rel] = None
                 self.por_marcar.move_to_end(rel)
             elif intento + 1 < len(PAUSAS):
@@ -1039,7 +1211,7 @@ class Vigia(threading.Thread):
             self.todo = False
             self.fuente.descansar()
             self._cerradas()
-            for rel in self.visibles:
+            for rel in self._mostradas():
                 self.por_marcar.setdefault(rel)
         vencidas = [rel for rel, (cuando, _) in self.dudosas.items() if cuando <= ahora]
         if vencidas:
@@ -1052,12 +1224,20 @@ class Vigia(threading.Thread):
             self._vigilar(self.por_vigilar.pop())
             if not self.por_vigilar:
                 self._mirar([c for c in self.wds if c not in self.visibles])
+        self._enviar()
+
+    def _mostradas(self):
+        return self.visibles | self.suscritas.keys()
 
     def _cerradas(self):
         """Deja de atender las carpetas que ya no se ven."""
         if self.visibles:
             self.visibles &= self._a_la_vista(self.visibles, a_fondo=False)
-        if not self.visibles:
+        for rel, suscripcion in list(self.suscritas.items()):
+            suscripcion.clientes = {c for c in suscripcion.clientes if c.conexion}
+            if not suscripcion.clientes:
+                del self.suscritas[rel]
+        if not self._mostradas():
             self.fuente.descansar()
 
     def _listar(self, rel):
@@ -1087,6 +1267,7 @@ class Vigia(threading.Thread):
             if self._marcar(archivo):
                 puestos += 1
                 if puestos % 50 == 0:
+                    self._enviar()
                     self._recoger()
                     if self.terminar:
                         return
@@ -1095,19 +1276,21 @@ class Vigia(threading.Thread):
                         self.por_marcar.move_to_end(rel, last=False)
                         return
         self.repasadas[rel] = time.monotonic()
-        self.registro.anotar(self.raiz, self.nombre, self.montada, rel)
+        if self.con_gvfs:
+            self.registro.anotar(self.raiz, self.nombre, self.montada, rel)
 
     def _marcar_cambiados(self):
         cambiados, self.cambiados = self.cambiados, set()
         self._cerradas()
-        if not self.visibles:
+        mostradas = self._mostradas()
+        if not mostradas:
             return
         self._al_dia(cambiados)
         por_carpeta = {}
         for rel in cambiados:
             while rel:                               # el archivo y las carpetas que lo contienen
                 madre = os.path.dirname(rel)
-                if madre in self.visibles:
+                if madre in mostradas:
                     por_carpeta.setdefault(madre, set()).add(rel)
                 rel = madre
         for madre, hijos in por_carpeta.items():
@@ -1118,6 +1301,8 @@ class Vigia(threading.Thread):
                 archivo = consultar(self.raiz, rel)
                 if archivo:
                     self._marcar(archivo)
+                elif madre in self.suscritas:        # se borró
+                    self.suscritas[madre].estados.pop(os.path.basename(rel), None)
 
     def estado(self, archivo):
         """Estado de un archivo o carpeta; None si ahora mismo no se sabe."""
@@ -1133,6 +1318,9 @@ class Vigia(threading.Thread):
         estado = self.estado(archivo)
         if estado is None:
             return False
+        contado = self._contar(archivo.rel, estado)
+        if not self.con_gvfs:
+            return contado
         emblemas = [EMBLEMAS[estado]] + [e for e in archivo.emblemas if e not in NUESTROS]
         if emblemas == archivo.emblemas:
             return False
@@ -1144,6 +1332,25 @@ class Vigia(threading.Thread):
             return False                             # lo borraron mientras tanto
         return True
 
+    # ------------------------------ Dolphin ------------------------------
+    def _contar(self, rel, estado):
+        """Le cuenta el estado a los Dolphin que muestran la carpeta, si cambió."""
+        carpeta, nombre = os.path.split(rel)
+        suscripcion = self.suscritas.get(carpeta)
+        if not suscripcion or suscripcion.estados.get(nombre) == estado:
+            return False
+        suscripcion.estados[nombre] = estado
+        for cliente in suscripcion.clientes:
+            self._decir(cliente, rel, estado)
+        return True
+
+    def _decir(self, cliente, rel, estado):
+        cliente.decir("estado", estado, _codificar(self._ruta(rel)))
+
+    def _enviar(self):
+        for cliente in {c for s in self.suscritas.values() for c in s.clientes}:
+            cliente.enviar()
+
 
 # ==========================================================================
 #  Conjunto: lo que usa el icono del área de notificaciones
@@ -1152,8 +1359,10 @@ class Vigia(threading.Thread):
 class Iconos:
     """Un vigía por cada nube montada o sincronizada, y limpieza de lo que ya no toca."""
 
-    def __init__(self, bus, en_curso):
+    def __init__(self, bus, en_curso, al_conectar):
         self.en_curso = en_curso      # en_curso(nombre): ¿se está sincronizando ahora?
+        self.con_gvfs = disponible()
+        self.dolphin = bool(complemento_dolphin())
         self.registro = Registro()
         self.mirones = Mirones()
         self.vigias = {}              # raíz -> Vigia
@@ -1162,27 +1371,47 @@ class Iconos:
         self.limpiando = set()
         self.copias = queue.Queue()
         instalar_iconos()
-        # Al copiar un archivo, algunos exploradores copian también sus emblemas: una copia
-        # hecha fuera de la nube no debe llevar el ícono
-        bus.signal_subscribe(None, "org.gtk.vfs.Metadata", "AttributeChanged",
-                             "/org/gtk/vfs/metadata", None, Gio.DBusSignalFlags.NONE, self._anotado)
-        threading.Thread(target=self._limpiar_copias, daemon=True).start()
+        try:
+            self.canal = Canal(self._mostrar, al_conectar)
+        except OSError as e:
+            self.canal = None
+            print("Íconos: sin canal para Dolphin:", e, file=sys.stderr)
+        if self.con_gvfs:
+            # Al copiar un archivo, algunos exploradores copian también sus emblemas: una copia
+            # hecha fuera de la nube no debe llevar el ícono
+            bus.signal_subscribe(None, "org.gtk.vfs.Metadata", "AttributeChanged",
+                                 "/org/gtk/vfs/metadata", None, Gio.DBusSignalFlags.NONE,
+                                 self._anotado)
+            threading.Thread(target=self._limpiar_copias, daemon=True).start()
+
+    def sirven(self):
+        """True si en este equipo hay algún explorador que pueda mostrarlos."""
+        return self.con_gvfs or self.dolphin or bool(self.canal and self.canal.clientes)
+
+    def _mostrar(self, cliente, ruta):
+        """Un Dolphin está mostrando esa carpeta."""
+        for raiz, vigia in self.vigias.items():
+            if (ruta + "/").startswith(raiz + "/"):
+                vigia.avisar("mostrar", (ruta[len(raiz) + 1:], cliente))
+                return
 
     def actualizar(self, montadas, sincronizadas, conexiones, activo=True):
         """Se llama cada pocos segundos con {carpeta: nombre} de lo que hay ahora."""
         actuales = dict(montadas)
         actuales.update(sincronizadas)
+        trabajar = activo and (self.con_gvfs or bool(self.canal and self.canal.clientes))
         reloj = time.monotonic()
         for raiz, vigia in list(self.vigias.items()):
-            if not vigia.is_alive():
-                del self.vigias[raiz]
-                if vigia.fallo:                      # cada vez se espera más antes de insistir
-                    veces = self.fallos.get(raiz, (0, 0))[0] + 1
-                    self.fallos[raiz] = (veces, reloj + min(10 * 3 ** veces, 1800))
-            elif not activo or raiz not in actuales:
-                vigia.parar()
-                del self.vigias[raiz]
-        if activo:
+            if vigia.is_alive() and trabajar and raiz in actuales:
+                continue
+            vigia.parar()
+            del self.vigias[raiz]
+            if self.canal:
+                self.canal.raiz(raiz, False)
+            if vigia.fallo:                          # cada vez se espera más antes de insistir
+                veces = self.fallos.get(raiz, (0, 0))[0] + 1
+                self.fallos[raiz] = (veces, reloj + min(10 * 3 ** veces, 1800))
+        if trabajar:
             for raiz, nombre in actuales.items():
                 if (raiz in self.vigias or raiz in self.limpiando
                         or self.fallos.get(raiz, (0, 0))[1] > reloj
@@ -1190,8 +1419,11 @@ class Iconos:
                     continue
                 fuente = (FuenteMontada(nombre) if raiz in montadas else
                           FuenteSincronizada(nombre, raiz, lambda n=nombre: self.en_curso(n)))
-                self.vigias[raiz] = Vigia(nombre, raiz, fuente, self.registro, self.mirones)
+                self.vigias[raiz] = Vigia(nombre, raiz, fuente, self.registro, self.mirones,
+                                          self.con_gvfs)
                 self.vigias[raiz].start()
+                if self.canal:
+                    self.canal.raiz(raiz, True)
         for raiz in set(self.fallos) - set(actuales):
             del self.fallos[raiz]                    # al volver a montarla se intenta de nuevo
         # Al terminar una sincronización cambia el estado de muchos archivos
@@ -1249,6 +1481,8 @@ class Iconos:
         nadie los pondría al día y podrían decir algo que ya no es cierto."""
         for vigia in self.vigias.values():
             vigia.parar()
+        if self.canal:
+            self.canal.cerrar()
         if quitar_iconos:
             limite = time.monotonic() + espera
             montajes = nr.montajes_actuales()
