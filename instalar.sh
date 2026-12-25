@@ -5,6 +5,8 @@
 #   ./instalar.sh                      instala dependencias y la aplicación
 #   ./instalar.sh --sin-dependencias   solo instala la aplicación (sin sudo)
 #   ./instalar.sh --equipo-compartido  además activa el modo para aulas (cuenta compartida)
+#   ./instalar.sh --dolphin            además compila el complemento que muestra los íconos de
+#                                      estado de los archivos en Dolphin (KDE Plasma 6)
 #   ./instalar.sh --desinstalar        quita la aplicación (no toca tus nubes, carpetas ni rclone)
 #
 # Además del programa, instala el icono del área de notificaciones
@@ -107,6 +109,7 @@ PYEOF
 # -------------------------------------------------------------- desinstalar
 desinstalar() {
     info "Desinstalando $APP_ID…"
+    complemento="$(cat "$DESTINO/dolphin-instalado.txt" 2>/dev/null || true)"
     cerrar_icono
     if [ -x "$BIN/$APP_ID" ]; then
         # Antes de desmontar: los íconos de estado se quitan archivo por archivo
@@ -118,6 +121,11 @@ desinstalar() {
           "$CONFIG/autostart/$APP_ID-bandeja.desktop"
     rm -f "$(dirname "$ICONO")/$APP_ID"-*.svg "$EMBLEMAS"/emblem-nubes-*.svg
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" 2>/dev/null || true
+    case "$complemento" in
+        /*/kf6/overlayicon/nubes_dolphin.so)
+            info "Quitando el complemento de Dolphin…"
+            como_root rm -f "$complemento" || aviso "Quedó $complemento: sin Lázaro Nubes no hace nada." ;;
+    esac
     ok "Aplicación eliminada."
     aviso "Se conservan tus conexiones de rclone (~/.config/rclone/rclone.conf), los ajustes ($CONFIG/$APP_ID)"
     aviso "y tus carpetas sincronizadas con todos sus archivos."
@@ -130,10 +138,10 @@ desinstalar() {
 # se ofrece el binario oficial.
 instalar_dependencias() {
     info "Instalando dependencias (FUSE, Python con Tkinter, xdg-utils, rclone)…"
-    BASE="" RCLONE="rclone" GOBJECT="" GTK="" XDG="xdg-utils" GVFS="gvfs"
+    BASE="" RCLONE="rclone" GOBJECT="" GTK="" XDG="xdg-utils" GVFS="gvfs" COMPILAR=""
     if command -v apk >/dev/null 2>&1; then
         INST="apk add"
-        BASE="fuse3 python3 python3-tkinter"
+        BASE="fuse3 python3 python3-tkinter"; COMPILAR="cmake make g++ qt6-qtbase-dev kio-dev"
         GOBJECT="py3-gobject3"; GTK="gtk+3.0"
         if ! grep -Eq '^[^#].*/community/?$' /etc/apk/repositories 2>/dev/null; then
             aviso "El repositorio «community» de Alpine no está activado: ahí están rclone y py3-gobject3."
@@ -143,9 +151,11 @@ instalar_dependencias() {
         como_root apt-get update || true
         INST="apt-get install -y"
         BASE="fuse3 python3 python3-tk"; GOBJECT="python3-gi"; GTK="gir1.2-gtk-3.0"
+        COMPILAR="cmake make g++ qt6-base-dev libkf6kio-dev"
     elif command -v dnf >/dev/null 2>&1; then
         INST="dnf install -y"
         BASE="fuse3 python3 python3-tkinter"; GOBJECT="python3-gobject"; GTK="gtk3"
+        COMPILAR="cmake make gcc-c++ qt6-qtbase-devel kf6-kio-devel"
     elif command -v yum >/dev/null 2>&1; then
         como_root yum install -y epel-release || true
         INST="yum install -y"
@@ -153,12 +163,15 @@ instalar_dependencias() {
     elif command -v pacman >/dev/null 2>&1; then
         INST="pacman -S --needed --noconfirm"
         BASE="fuse3 python tk"; GOBJECT="python-gobject"; GTK="gtk3"
+        COMPILAR="cmake make gcc qt6-base kio"
     elif command -v zypper >/dev/null 2>&1; then
         INST="zypper --non-interactive install"
         BASE="fuse3 python3 python3-tk"; GOBJECT="python3-gobject"; GTK="typelib-1_0-Gtk-3_0"
+        COMPILAR="cmake make gcc-c++ qt6-base-devel kf6-kio-devel"
     elif command -v xbps-install >/dev/null 2>&1; then
         INST="xbps-install -Sy"
         BASE="fuse3 python3 python3-tkinter"; GOBJECT="python3-gobject"; GTK="gtk+3"
+        COMPILAR="cmake make gcc qt6-base-devel kf6-kio-devel"
     elif command -v eopkg >/dev/null 2>&1; then
         INST="eopkg install -y"
         BASE="fuse3 python3 python3-tkinter"; GOBJECT="python3-gobject"; GTK=""
@@ -166,7 +179,7 @@ instalar_dependencias() {
         aviso "Gentoo: asegúrate de tener dev-lang/python con USE=tk."
         INST="emerge --noreplace"
         BASE="sys-fs/fuse:3"; XDG="x11-misc/xdg-utils"; RCLONE="net-misc/rclone"; GOBJECT="dev-python/pygobject"
-        GVFS="gnome-base/gvfs"
+        GVFS="gnome-base/gvfs"; COMPILAR="dev-build/cmake kde-frameworks/kio:6"
     else
         aviso "No reconozco tu gestor de paquetes."
         aviso "Instala a mano: rclone, fuse3, python3 con tkinter, PyGObject y xdg-utils."
@@ -192,6 +205,11 @@ instalar_dependencias() {
         # shellcheck disable=SC2086
         como_root $INST $GVFS || aviso "No se pudo instalar gvfs: no habrá íconos sobre los archivos (lo demás funciona igual)."
     fi
+    if [ "$DOLPHIN" -eq 1 ] && [ -n "$COMPILAR" ]; then
+        info "Instalando lo necesario para compilar el complemento de Dolphin…"
+        # shellcheck disable=SC2086
+        como_root $INST $COMPILAR || aviso "No se pudieron instalar todas las herramientas: $COMPILAR"
+    fi
     configurar_fuse
 }
 
@@ -211,6 +229,42 @@ from gi.repository import Gio
 espacios = Gio.File.new_for_path(os.path.expanduser("~")).query_writable_namespaces(None)
 sys.exit(0 if espacios.lookup("metadata") else 1)
 PYEOF
+}
+
+# Dolphin no lee los emblemas de gvfs: necesita un complemento, que se compila aquí para
+# que corresponda a la versión de KDE del equipo. Es para todos los usuarios (va en /usr) y
+# sin Lázaro Nubes en marcha no hace nada.
+instalar_complemento_dolphin() {
+    info "Compilando el complemento de Dolphin…"
+    if [ ! -f "$ORIGEN/dolphin/CMakeLists.txt" ]; then
+        error "Falta la carpeta «dolphin», que viene junto a este instalador."
+        return 1
+    fi
+    if ! command -v cmake >/dev/null 2>&1; then
+        error "Falta cmake para compilar el complemento (ejecuta el instalador sin --sin-dependencias)."
+        return 1
+    fi
+    obra="$(mktemp -d)"
+    if ! { cmake -S "$ORIGEN/dolphin" -B "$obra/c" -DCMAKE_INSTALL_PREFIX=/usr &&
+           cmake --build "$obra/c"; } > "$obra/registro.txt" 2>&1; then
+        tail -n 15 "$obra/registro.txt" >&2
+        error "No se pudo compilar el complemento: hace falta KDE Plasma 6 y sus archivos de desarrollo."
+        rm -rf "$obra"
+        return 1
+    fi
+    if como_root cmake --install "$obra/c" >/dev/null && [ -s "$obra/c/install_manifest.txt" ]; then
+        cat "$obra/c/install_manifest.txt" > "$DESTINO/dolphin-instalado.txt"
+        ok "Complemento instalado: cierra Dolphin y vuelve a abrirlo para ver los íconos."
+    else
+        error "No se pudo instalar el complemento de Dolphin."
+    fi
+    rm -rf "$obra"
+}
+
+dolphin_sin_complemento() {
+    command -v dolphin >/dev/null 2>&1 || return 1
+    ! python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import nubes_iconos as n
+sys.exit(not n.complemento_dolphin())' "$DESTINO" 2>/dev/null
 }
 
 # FUSE: cargar el módulo ahora y en cada arranque, y comprobar permisos de /dev/fuse
@@ -460,6 +514,9 @@ comprobar() {
         if iconos_disponibles; then ok "gvfs (íconos de estado sobre los archivos)"
         else aviso "Falta gvfs: sin íconos de estado sobre los archivos (lo demás funciona igual)"; fi
     fi
+    if dolphin_sin_complemento; then
+        aviso "Para ver los íconos de estado en Dolphin ejecuta también: ./instalar.sh --dolphin"
+    fi
     case ":$PATH:" in
         *":$BIN:"*) ;;
         *) aviso "$BIN no está en tu PATH; ábrela desde el menú o con: $BIN/$APP_ID" ;;
@@ -470,12 +527,14 @@ comprobar() {
 
 DEPENDENCIAS=1
 COMPARTIDO=0
+DOLPHIN=0
 for opcion in "$@"; do
     case "$opcion" in
         --desinstalar|--uninstall) desinstalar ;;
         --sin-dependencias) DEPENDENCIAS=0 ;;
         --equipo-compartido) COMPARTIDO=1 ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        --dolphin) DOLPHIN=1 ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
         *) error "Opción desconocida: $opcion"; exit 2 ;;
     esac
 done
@@ -484,6 +543,7 @@ if [ "$DEPENDENCIAS" -eq 1 ]; then
     rclone_oficial || true
 fi
 instalar_aplicacion
+if [ "$DOLPHIN" -eq 1 ]; then instalar_complemento_dolphin || true; fi
 if [ "$COMPARTIDO" -eq 1 ]; then activar_equipo_compartido; fi
 instalar_bandeja
 comprobar

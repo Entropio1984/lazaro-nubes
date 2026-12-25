@@ -61,6 +61,8 @@ EMBLEMAS = {SINCRONIZADO: "emblem-nubes-sincronizado",
             NUBE: "emblem-nubes-nube",
             LOCAL: "emblem-nubes-local"}
 NUESTROS = frozenset(EMBLEMAS.values())
+# Exploradores que dibujan los emblemas de gvfs
+CON_EMBLEMAS = {"thunar", "nautilus", "nemo", "caja", "pcmanfm", "pcmanfm-qt"}
 SIGNIFICADO = [(SINCRONIZADO, "Sincronizado: en este equipo y en la nube"),
                (NUBE, "En la nube: se descarga al abrirlo"),
                (LOCAL, "En local: solo en este equipo, aún sin subir")]

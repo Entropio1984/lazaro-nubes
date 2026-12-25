@@ -1349,13 +1349,18 @@ def gobject_disponible():
         return False
 
 
-def iconos_disponibles():
-    """True si se pueden mostrar íconos de estado sobre los archivos (nubes_iconos.py)."""
+def faltas_iconos(exploradores):
+    """Qué falta para que esos exploradores muestren los íconos de estado (nubes_iconos.py)."""
     try:
         import nubes_iconos
-        return nubes_iconos.disponible()
     except ImportError:
-        return False
+        return ["falta nubes_iconos.py"]
+    faltas = []
+    if set(exploradores) & nubes_iconos.CON_EMBLEMAS and not nubes_iconos.disponible():
+        faltas.append("falta gvfs")
+    if "dolphin" in exploradores and not nubes_iconos.complemento_dolphin():
+        faltas.append("a Dolphin le falta su complemento (./instalar.sh --dolphin)")
+    return faltas
 
 
 def _linea_exec(argumento):
@@ -1685,7 +1690,7 @@ def iniciar_interfaz():
             ver = version_rclone()
             fm = fusermount_bin()
             exploradores = detectar_exploradores()
-            con_iconos = iconos_disponibles()
+            sin_iconos = faltas_iconos([bin_ for bin_, _ in exploradores])
             checks = [
                 ("Sistema detectado", True, "%s (gestor de paquetes: %s)" % (distro, gestor or "desconocido"),
                  "Usamos esto para decirte cómo instalar lo que falte."),
@@ -1717,11 +1722,11 @@ def iniciar_interfaz():
                 ("Explorador de archivos", bool(exploradores),
                  ", ".join(n for _, n in exploradores) or "Ninguno conocido detectado",
                  "Las nubes montadas se añaden a la barra lateral de tu explorador."),
-                ("Íconos de estado en los archivos", con_iconos,
-                 "Disponible" if con_iconos else "No disponible: falta gvfs (lo demás funciona igual)",
+                ("Íconos de estado en los archivos", not sin_iconos,
+                 "; ".join(sin_iconos) + ". Lo demás funciona igual." if sin_iconos else "Disponibles",
                  "Un ícono sobre cada archivo dice si está sincronizado, solo en la nube o solo en "
-                 "este equipo. Los muestran Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt; "
-                 "Dolphin no."),
+                 "este equipo. Los muestran Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt, y "
+                 "Dolphin con un complemento."),
             ]
             todo_ok = True
             for fila, (nombre, ok, detalle, ayuda) in enumerate(checks):
@@ -2915,10 +2920,11 @@ todo lo de dentro está descargado. En las carpetas sincronizadas no verás la n
 porque ahí todo está en el equipo.
   Un archivo de una nube montada pasa a verde unos segundos después de cerrarlo, y \
 vuelve a la nube azul cuando se borra su copia temporal (24 horas sin usarlo).
-  Se pueden apagar en el menú del icono de nube: «Íconos en los archivos». Funcionan en \
-Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt; Dolphin no los muestra. \
-Necesitan que el icono del área de notificaciones esté en marcha y el paquete gvfs, que \
-casi todos los escritorios ya traen.
+  Se pueden apagar en el menú del icono de nube: «Íconos en los archivos». Solo se \
+actualizan mientras el icono del área de notificaciones esté en marcha.
+  Funcionan en Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt, que \
+necesitan el paquete gvfs (casi todos los escritorios ya lo traen), y en Dolphin (KDE \
+Plasma 6) con un complemento que instala: ./instalar.sh --dolphin
 
 ¿Qué pasa si cambio el mismo archivo en dos sitios?
   Se conserva la versión más reciente y la otra se guarda junto a ella con un número \

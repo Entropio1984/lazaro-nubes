@@ -46,6 +46,12 @@ public:
         conectar();
     }
 
+    ~NubesDolphin() override
+    {
+        // Al destruirse, el canal avisa de que se cerró, y para entonces ya no existe lo demás
+        m_canal.disconnect(this);
+    }
+
     // Dolphin la llama por cada archivo que pinta y no puede esperar: se contesta con lo que
     // ya se sabe, y lo demás llega después con overlaysChanged.
     QStringList getOverlays(const QUrl &url) override
