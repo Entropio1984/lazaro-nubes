@@ -14,6 +14,8 @@ dentro del explorador de archivos.
   está al día, si hay errores o si está en pausa; avisa cuando llegan archivos
   nuevos y su menú permite abrir la carpeta local o la nube en el navegador,
   sincronizar ahora, pausar y ver los archivos añadidos recientemente.
+- **Íconos de estado sobre cada archivo** en el explorador: sincronizado, en la nube o
+  solo en este equipo ([cómo se ven](#íconos-de-estado-en-el-explorador-de-archivos)).
 - Montaje automático al iniciar sesión (autoarranque XDG, sin systemd: funciona con OpenRC, runit, etc.).
 - Muestra el espacio usado/libre de cada cuenta.
 - Toma los colores (claro u oscuro) y la letra del escritorio, si GTK 3 está disponible.
@@ -43,6 +45,17 @@ Ejecútalo con tu usuario normal, **no con sudo**: pedirá la contraseña solo c
 la necesite. Si tu distribución no trae rclone, o trae una versión anterior a la
 1.66, ofrece descargar el binario oficial y **verifica su suma SHA-256** antes de
 instalarlo.
+
+Si usas **Dolphin** (KDE Plasma 6), añade su complemento para ver los íconos de estado
+sobre los archivos. Se compila en tu equipo, así que también instala las herramientas
+que hacen falta para eso:
+
+```bash
+./instalar.sh --dolphin
+```
+
+En **Lázaro Linux** no hace falta: desde la versión 0.3, el complemento llega con las
+actualizaciones del sistema.
 
 Para computadores de aula donde varias personas usan la misma cuenta:
 
@@ -115,12 +128,46 @@ nubes-rclone --desmontar-todo
 nubes-rclone --bandeja
 ```
 
+```bash
+nubes-rclone --quitar-iconos
+```
+
+(esta última quita los íconos de estado de todos los archivos; no hace falta para
+desinstalar, que ya lo hace)
+
 Sin PyGObject (sistemas mínimos o gestores de ventanas sin bandeja) la
 sincronización funciona igual, sin icono. También se puede pedir expresamente:
 
 ```bash
 nubes-rclone --sincronizar-servicio
 ```
+
+### Íconos de estado en el explorador de archivos
+
+Cada archivo y cada carpeta de tus nubes lleva encima un ícono que dice dónde está:
+
+| Ícono | Archivo | Carpeta |
+|---|---|---|
+| <img src="imagenes/estado-sincronizado.svg" width="24" alt="Visto bueno verde"> **Sincronizado** | Está en este equipo y en la nube, iguales | Todo lo de dentro está sincronizado |
+| <img src="imagenes/estado-nube.svg" width="24" alt="Nube azul"> **En la nube** | Se descarga cuando lo abres: hace falta Internet | Dentro hay algo sin descargar |
+| <img src="imagenes/estado-local.svg" width="24" alt="Computador naranja"> **En local** | Solo está en este equipo: todavía no se ha subido | Dentro hay algo sin subir |
+
+<img src="imagenes/iconos-thunar.png" width="49%" alt="Thunar con los tres íconos de estado"> <img src="imagenes/iconos-dolphin.png" width="49%" alt="Dolphin con los tres íconos de estado">
+
+- Los íconos cambian solos. Un archivo que guardas en una nube montada se ve naranja
+  unos segundos, mientras se sube, y después verde. Si te quedas sin Internet, sigue en
+  naranja: **espera a que cambie antes de apagar el equipo o desmontar la nube**.
+- En las nubes montadas, un archivo verde vuelve a la nube azul cuando se borra su copia
+  temporal (24 horas sin usarlo). En las carpetas sincronizadas no hay nube azul: todo
+  está en el equipo.
+- Funcionan en **Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt**, que necesitan
+  `gvfs` (lo instala `instalar.sh` si falta), y en **Dolphin** de Plasma 6 con su
+  complemento (`./instalar.sh --dolphin`). En Dolphin y en los demás se apagan igual: menú
+  del icono de nube → «Íconos en los archivos».
+- Los pone el icono del área de notificaciones. Si lo cierras, también se quitan los
+  íconos de los archivos, para que no digan algo que ya no es cierto.
+- No cambian tus archivos ni suben nada: son una anotación en tu equipo (gvfs), y solo se
+  atienden las carpetas que tienes a la vista.
 
 ### Equipos compartidos
 
@@ -158,6 +205,9 @@ ventana privada para iniciar sesión.
 | Inicio automático | `~/.config/autostart/nubes-rclone-automontaje.desktop` y `nubes-rclone-bandeja.desktop` |
 | Registros | `~/.cache/nubes-rclone/<nombre>.log` y `<nombre>-sincronizacion.log` |
 | Estado de la sincronización | `~/.cache/nubes-rclone/estado.json` |
+| Carpetas con íconos de estado | `~/.cache/nubes-rclone/iconos.json` |
+| Dibujos de los íconos de estado | `~/.local/share/icons/hicolor/scalable/emblems/emblem-nubes-*.svg` |
+| Complemento de Dolphin | `/usr/lib/qt6/plugins/kf6/overlayicon/nubes_dolphin.so` (la carpeta cambia según la distribución) |
 | Sockets, bloqueos y peticiones | `$XDG_RUNTIME_DIR/nubes-rclone/` |
 | Marcadores GTK / KDE | `~/.config/gtk-3.0/bookmarks`, `~/.local/share/user-places.xbel` |
 
