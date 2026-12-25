@@ -515,7 +515,11 @@ comprobar() {
         else aviso "Falta gvfs: sin íconos de estado sobre los archivos (lo demás funciona igual)"; fi
     fi
     if dolphin_sin_complemento; then
-        aviso "Para ver los íconos de estado en Dolphin ejecuta también: ./instalar.sh --dolphin"
+        if [ -d /usr/share/lazaro ]; then
+            aviso "Los íconos de estado en Dolphin necesitan un complemento: llega con «Actualizar el sistema»"
+        else
+            aviso "Para ver los íconos de estado en Dolphin ejecuta también: ./instalar.sh --dolphin"
+        fi
     fi
     case ":$PATH:" in
         *":$BIN:"*) ;;

@@ -1349,6 +1349,13 @@ def gobject_disponible():
         return False
 
 
+def como_complemento_dolphin():
+    """Cómo se pone el complemento que muestra los íconos de estado en Dolphin."""
+    if os.path.isdir("/usr/share/lazaro"):     # Lázaro Linux lo trae como paquete
+        return "llega con «Actualizar el sistema»"
+    return "se instala con ./instalar.sh --dolphin"
+
+
 def faltas_iconos(exploradores):
     """Qué falta para que esos exploradores muestren los íconos de estado (nubes_iconos.py)."""
     try:
@@ -1359,7 +1366,7 @@ def faltas_iconos(exploradores):
     if set(exploradores) & nubes_iconos.CON_EMBLEMAS and not nubes_iconos.disponible():
         faltas.append("Falta gvfs.")
     if "dolphin" in exploradores and not nubes_iconos.complemento_dolphin():
-        faltas.append("A Dolphin le falta su complemento (./instalar.sh --dolphin).")
+        faltas.append("A Dolphin le falta su complemento: %s." % como_complemento_dolphin())
     return faltas
 
 
@@ -1653,14 +1660,7 @@ def iniciar_interfaz():
             self.marco_checks.pack(fill="x")
             self.marco_checks.columnconfigure(2, weight=1)
             self.detalles_req = []
-
-            def ajustar_detalles(evento):
-                # La columna de detalles usa el ancho que dejan el icono y el nombre
-                ancho = max(200, evento.width - 290)
-                for etiqueta in self.detalles_req:
-                    if etiqueta.winfo_exists():
-                        etiqueta.configure(wraplength=ancho)
-            self.marco_checks.bind("<Configure>", ajustar_detalles)
+            self.marco_checks.bind("<Configure>", self.ajustar_detalles)
 
             self.marco_instalar = ttk.LabelFrame(p, text=" Cómo instalar lo que falta ", padding=10)
             self.texto_instalar = tk.Text(self.marco_instalar, height=3, wrap="word",
@@ -1681,6 +1681,16 @@ def iniciar_interfaz():
                                               style="Acento.TButton",
                                               command=lambda: self.cuaderno.select(self.pest_con))
             self.boton_siguiente.pack(side="right")
+
+        def ajustar_detalles(self, _evento=None):
+            """La columna de detalles usa el ancho que dejan el icono y el nombre, que cambia
+            con la letra del tema."""
+            if self.marco_checks.winfo_width() <= 1 or not self.detalles_req:
+                return
+            ancho = self.marco_checks.winfo_width() - self.marco_checks.grid_bbox(2, 0)[0] - 26
+            for etiqueta in self.detalles_req:
+                if etiqueta.winfo_exists():
+                    etiqueta.configure(wraplength=max(200, ancho))
 
         def comprobar_requisitos(self):
             for w in self.marco_checks.winfo_children():
@@ -1736,9 +1746,7 @@ def iniciar_interfaz():
                 icono.grid(row=fila, column=0, sticky="w", padx=(0, 8), pady=3)
                 etiqueta = ttk.Label(self.marco_checks, text=nombre, font=(nt.FAMILIA, 10, "bold"))
                 etiqueta.grid(row=fila, column=1, sticky="w", pady=3)
-                detalle_etq = ttk.Label(self.marco_checks, text=detalle,
-                                        wraplength=max(200, self.marco_checks.winfo_width() - 290)
-                                        if self.marco_checks.winfo_width() > 1 else 560)
+                detalle_etq = ttk.Label(self.marco_checks, text=detalle, wraplength=560)
                 self.detalles_req.append(detalle_etq)
                 detalle_etq.grid(
                     row=fila, column=2, sticky="w", padx=12, pady=3)
@@ -1747,6 +1755,7 @@ def iniciar_interfaz():
                 if nombre in ("rclone", "Configuración de rclone", "FUSE (fusermount3)",
                               "Dispositivo /dev/fuse") and not ok:
                     todo_ok = False
+            self.ajustar_detalles()
 
             if todo_ok:
                 self.marco_instalar.pack_forget()
@@ -2864,7 +2873,8 @@ def iniciar_interfaz():
             texto.pack(fill="both", expand=True)
             texto.insert("1.0", TEXTO_AYUDA % {
                 "base": self.ajustes["carpeta_base"], "logs": DIR_LOGS,
-                "auto": ARCHIVO_AUTOSTART, "ajustes": ARCHIVO_AJUSTES})
+                "auto": ARCHIVO_AUTOSTART, "ajustes": ARCHIVO_AJUSTES,
+                "complemento": como_complemento_dolphin()})
             texto.configure(state="disabled")
 
     app = Aplicacion()
@@ -2924,7 +2934,7 @@ vuelve a la nube azul cuando se borra su copia temporal (24 horas sin usarlo).
 actualizan mientras el icono del área de notificaciones esté en marcha.
   Funcionan en Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt, que \
 necesitan el paquete gvfs (casi todos los escritorios ya lo traen), y en Dolphin (KDE \
-Plasma 6) con un complemento que instala: ./instalar.sh --dolphin
+Plasma 6) con un complemento, que %(complemento)s
 
 ¿Qué pasa si cambio el mismo archivo en dos sitios?
   Se conserva la versión más reciente y la otra se guarda junto a ella con un número \

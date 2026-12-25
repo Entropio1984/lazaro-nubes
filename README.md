@@ -54,6 +54,9 @@ que hacen falta para eso:
 ./instalar.sh --dolphin
 ```
 
+En **Lázaro Linux** no hace falta: desde la versión 0.3, el complemento llega con las
+actualizaciones del sistema.
+
 Para computadores de aula donde varias personas usan la misma cuenta:
 
 ```bash
