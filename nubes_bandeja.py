@@ -9,6 +9,7 @@ Icono de Lázaro Nubes en el área de notificaciones (bandeja del sistema).
 - Avisa con una notificación cuando llegan archivos nuevos desde la nube.
 - Menú: abrir la carpeta local o la nube en la web, sincronizar ahora,
   pausar/reanudar, ver archivos añadidos recientemente.
+- Pone en el explorador un ícono de estado sobre cada archivo (nubes_iconos.py).
 
 Solo necesita PyGObject (Gio/GLib). El icono usa el protocolo
 StatusNotifierItem (KDE Plasma, GNOME con la extensión AppIndicator, XFCE,
@@ -35,6 +36,11 @@ try:
     from gi.repository import Gio, GLib
 except (ImportError, ValueError):
     Gio = GLib = None
+
+try:
+    import nubes_iconos
+except ImportError:           # opcional: sin él no hay íconos sobre los archivos
+    nubes_iconos = None
 
 DIR_TEMA = os.path.join(nr.XDG_DATA, "icons")
 DIR_ICONOS = os.path.join(DIR_TEMA, "hicolor", "scalable", "apps")
@@ -500,6 +506,7 @@ class Bandeja:
         self.ultimo_lanzamiento = -10.0
         self.ultimo_clic = -10.0
         self.sni = self.gtk = None
+        self.iconos = None                   # íconos de estado sobre los archivos
 
         instalar_iconos()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -512,6 +519,11 @@ class Bandeja:
             dejar_de_vigilar=self.dejar_de_vigilar,
             otra_peticion=self._otra_peticion)
         self.motor.iniciar_vigilancia()
+        if nubes_iconos and nubes_iconos.disponible():
+            try:
+                self.iconos = nubes_iconos.Iconos(self.bus, lambda n: n in self.motor.en_curso)
+            except OSError as e:
+                print("Sin íconos en los archivos:", e, file=sys.stderr)
         if self.ajustes.get("equipo_compartido"):
             self.olvidar_cuentas(al_iniciar=True)     # una vez por inicio de sesión
         self.sni = IconoSNI(self.bus, self)
@@ -601,12 +613,36 @@ class Bandeja:
             m.cancel()
         self.dirs_vigilados.pop(nombre, None)
 
-    def _cambio(self, _monitor, archivo, _otro, evento, nombre):
+    def _cambio(self, _monitor, archivo, otro, evento, nombre):
         if evento in (Gio.FileMonitorEvent.ATTRIBUTE_CHANGED, Gio.FileMonitorEvent.PRE_UNMOUNT):
             return
+        if self.iconos:
+            self.iconos.cambio(self._raiz_sinc(nombre), *[a.get_path() for a in (archivo, otro) if a])
         if archivo and nr.ignorar_archivo(archivo.get_basename() or ""):
             return
         self.motor.cambio_local(nombre)
+
+    # ------------------- íconos de estado sobre los archivos -------------------
+    def _raiz_sinc(self, nombre):
+        return os.path.normpath(self.motor.carpeta(nombre))
+
+    def _actualizar_iconos(self):
+        if not self.iconos:
+            return
+        montajes, montadas = nr.montajes_actuales(), {}
+        for nombre in self.remotos:
+            punto = nr.punto_montaje(nombre, self.ajustes)
+            tipo = montajes.get(punto) or montajes.get(os.path.realpath(punto)) or ""
+            if tipo.startswith("fuse"):
+                montadas[punto] = nombre
+        sincronizadas = {self._raiz_sinc(n): n for n in self.sincs() if n in self.remotos}
+        self.iconos.actualizar(montadas, sincronizadas, self.remotos,
+                               self.ajustes.get("iconos_archivos", True))
+
+    def alternar_iconos(self):
+        activos = not self.ajustes.get("iconos_archivos", True)
+        self.motor.modificar_ajustes(lambda a: a.update(iconos_archivos=activos))
+        self.actualizar()
 
     # ------------------------------ menú ------------------------------
     def menu_abierto(self):
@@ -766,6 +802,16 @@ class Bandeja:
              "hijos": [{"texto": etiqueta, "marcado": self.ajustes.get("bwlimit", "") == valor,
                         "accion": lambda v=valor: self.cambiar_velocidad(v)}
                        for etiqueta, valor in nr.LIMITES_VELOCIDAD]},
+        ]
+        if self.iconos:
+            activos = bool(self.ajustes.get("iconos_archivos", True))
+            menu.append({
+                "texto": "Íconos en los archivos", "icono": nubes_iconos.EMBLEMAS["sincronizado"],
+                "hijos": [{"texto": "Mostrarlos en el explorador de archivos", "marcado": activos,
+                           "accion": self.alternar_iconos}, {"sep": True}] +
+                         [{"texto": texto, "icono": nubes_iconos.EMBLEMAS[estado]}
+                          for estado, texto in nubes_iconos.SIGNIFICADO]})
+        menu += [
             {"sep": True},
             {"texto": "Abrir Lázaro Nubes…", "icono": "nubes-rclone", "accion": self.abrir_interfaz},
         ]
@@ -799,6 +845,7 @@ class Bandeja:
                     destino.poner_menu(menu)
         if getattr(self, "motor", None):
             self.motor.publicar_estado()
+            self._actualizar_iconos()
         return False
 
     # ----------------------------- acciones -----------------------------
@@ -912,8 +959,12 @@ class Bandeja:
             return False
         threading.Thread(target=trabajo, daemon=True).start()
 
-    def salir(self):
+    def salir(self, fin_de_sesion=False):
         self.motor.detener_procesos(signal.SIGINT, esperar=20)
+        if self.iconos:
+            # Al cerrarlo a mano también se quitan los íconos de los archivos: sin este
+            # programa nadie los pondría al día
+            self.iconos.cerrar(quitar_iconos=not fin_de_sesion)
         self.bucle.quit()
         return False
 
@@ -958,7 +1009,7 @@ def main():
     except ImportError:                    # versiones anteriores
         agregar_senal = GLib.unix_signal_add
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        agregar_senal(GLib.PRIORITY_DEFAULT, sig, bandeja.salir)
+        agregar_senal(GLib.PRIORITY_DEFAULT, sig, bandeja.salir, True)
     bucle.run()
     return 0
 

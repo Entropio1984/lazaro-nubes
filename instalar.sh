@@ -23,6 +23,7 @@ DESTINO="$DATA/$APP_ID"
 BIN="$HOME/.local/bin"
 LANZADOR="$DATA/applications/$APP_ID.desktop"
 ICONO="$DATA/icons/hicolor/scalable/apps/$APP_ID.svg"
+EMBLEMAS="$DATA/icons/hicolor/scalable/emblems"   # íconos de estado sobre los archivos
 # Misma carpeta de ejecución que usa la aplicación (sockets, bloqueos, peticiones)
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ] \
    && [ "$(ls -ldn "$XDG_RUNTIME_DIR" | awk '{print $3}')" = "$(id -u)" ]; then
@@ -106,14 +107,16 @@ PYEOF
 # -------------------------------------------------------------- desinstalar
 desinstalar() {
     info "Desinstalando $APP_ID…"
+    cerrar_icono
     if [ -x "$BIN/$APP_ID" ]; then
+        # Antes de desmontar: los íconos de estado se quitan archivo por archivo
+        [ -f "$DESTINO/nubes_iconos.py" ] && { "$BIN/$APP_ID" --quitar-iconos || true; }
         "$BIN/$APP_ID" --desmontar-todo || true
     fi
-    cerrar_icono
     rm -rf "$DESTINO"
     rm -f "$BIN/$APP_ID" "$LANZADOR" "$ICONO" "$CONFIG/autostart/$APP_ID-automontaje.desktop" \
           "$CONFIG/autostart/$APP_ID-bandeja.desktop"
-    rm -f "$(dirname "$ICONO")/$APP_ID"-*.svg
+    rm -f "$(dirname "$ICONO")/$APP_ID"-*.svg "$EMBLEMAS"/emblem-nubes-*.svg
     command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA/applications" 2>/dev/null || true
     ok "Aplicación eliminada."
     aviso "Se conservan tus conexiones de rclone (~/.config/rclone/rclone.conf), los ajustes ($CONFIG/$APP_ID)"
@@ -127,7 +130,7 @@ desinstalar() {
 # se ofrece el binario oficial.
 instalar_dependencias() {
     info "Instalando dependencias (FUSE, Python con Tkinter, xdg-utils, rclone)…"
-    BASE="" RCLONE="rclone" GOBJECT="" GTK="" XDG="xdg-utils"
+    BASE="" RCLONE="rclone" GOBJECT="" GTK="" XDG="xdg-utils" GVFS="gvfs"
     if command -v apk >/dev/null 2>&1; then
         INST="apk add"
         BASE="fuse3 python3 python3-tkinter"
@@ -163,6 +166,7 @@ instalar_dependencias() {
         aviso "Gentoo: asegúrate de tener dev-lang/python con USE=tk."
         INST="emerge --noreplace"
         BASE="sys-fs/fuse:3"; XDG="x11-misc/xdg-utils"; RCLONE="net-misc/rclone"; GOBJECT="dev-python/pygobject"
+        GVFS="gnome-base/gvfs"
     else
         aviso "No reconozco tu gestor de paquetes."
         aviso "Instala a mano: rclone, fuse3, python3 con tkinter, PyGObject y xdg-utils."
@@ -183,7 +187,30 @@ instalar_dependencias() {
         # shellcheck disable=SC2086
         como_root $INST $GTK >/dev/null 2>&1 || true
     fi
+    if explorador_con_emblemas && ! iconos_disponibles; then
+        info "Instalando gvfs (íconos de estado sobre los archivos)…"
+        # shellcheck disable=SC2086
+        como_root $INST $GVFS || aviso "No se pudo instalar gvfs: no habrá íconos sobre los archivos (lo demás funciona igual)."
+    fi
     configurar_fuse
+}
+
+# Exploradores que saben dibujar los íconos de estado que se anotan en gvfs
+explorador_con_emblemas() {
+    for e in thunar nautilus nemo caja pcmanfm pcmanfm-qt; do
+        command -v "$e" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+iconos_disponibles() {
+    python3 - 2>/dev/null <<'PYEOF'
+import os, sys, gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio
+espacios = Gio.File.new_for_path(os.path.expanduser("~")).query_writable_namespaces(None)
+sys.exit(0 if espacios.lookup("metadata") else 1)
+PYEOF
 }
 
 # FUSE: cargar el módulo ahora y en cada arranque, y comprobar permisos de /dev/fuse
@@ -313,6 +340,8 @@ instalar_aplicacion() {
     cp "$ORIGEN/nubes_rclone.py" "$ORIGEN/nubes_bandeja.py" "$ORIGEN/nubes_sinc.py" "$DESTINO/"
     # Colores y letra del escritorio (opcional: sin él la ventana usa su aspecto de siempre)
     [ -f "$ORIGEN/nubes_tema.py" ] && cp "$ORIGEN/nubes_tema.py" "$DESTINO/"
+    # Íconos de estado sobre los archivos en el explorador (también opcional)
+    [ -f "$ORIGEN/nubes_iconos.py" ] && cp "$ORIGEN/nubes_iconos.py" "$DESTINO/"
     chmod 755 "$DESTINO/nubes_rclone.py" "$DESTINO/nubes_bandeja.py" "$DESTINO/nubes_sinc.py"
 
     # La ruta va entre comillas simples (con las comillas simples escapadas): aunque la
@@ -427,6 +456,10 @@ comprobar() {
     else aviso "/dev/fuse no existe: ejecuta «sudo modprobe fuse»"; fi
     if python3 -c 'import tkinter' 2>/dev/null; then ok "Python + Tkinter"; else error "Falta Tkinter para Python 3"; fi
     if python3 -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null; then ok "PyGObject (icono del área de notificaciones)"; else aviso "Falta PyGObject: sin icono (la sincronización funciona igual)"; fi
+    if explorador_con_emblemas; then
+        if iconos_disponibles; then ok "gvfs (íconos de estado sobre los archivos)"
+        else aviso "Falta gvfs: sin íconos de estado sobre los archivos (lo demás funciona igual)"; fi
+    fi
     case ":$PATH:" in
         *":$BIN:"*) ;;
         *) aviso "$BIN no está en tu PATH; ábrela desde el menú o con: $BIN/$APP_ID" ;;

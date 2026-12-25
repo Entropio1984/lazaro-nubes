@@ -19,6 +19,7 @@ Uso:
                                     (sincronización de carpetas locales)
     nubes_rclone.py --sincronizar-servicio
                                     sincroniza sin icono (servidores, sistemas mínimos)
+    nubes_rclone.py --quitar-iconos quita los íconos de estado de todos los archivos
 """
 
 import json
@@ -1023,7 +1024,8 @@ def olvidar_todo():
     Devuelve la lista de nubes que NO se pudieron desconectar del todo."""
     ajustes = cargar_ajustes()
     problemas = []
-    for nombre, _ in listar_remotos():
+    nombres = [nombre for nombre, _ in listar_remotos()]
+    for nombre in nombres:
         if not desmontar_a_la_fuerza(nombre, punto_montaje(nombre, ajustes)):
             # Se conserva la conexión para poder reintentarlo cuando se cierre el programa
             problemas.append(nombre)
@@ -1053,6 +1055,13 @@ def olvidar_todo():
             quitar_marcador(ruta)
         elif nombre not in problemas:
             problemas.append(nombre)
+
+    # gvfs guarda el nombre de cada archivo que llevó un ícono de estado
+    try:
+        import nubes_iconos
+        nubes_iconos.olvidar_nubes(punto_montaje(n, ajustes) for n in nombres)
+    except ImportError:
+        pass
 
     # Los listados de la sincronización (bisync) y el estado del icono tienen la
     # lista de archivos de la persona anterior. Si alguna nube no se pudo olvidar,
@@ -1337,6 +1346,15 @@ def gobject_disponible():
         from gi.repository import Gio  # noqa: F401
         return True
     except (ImportError, ValueError):
+        return False
+
+
+def iconos_disponibles():
+    """True si se pueden mostrar íconos de estado sobre los archivos (nubes_iconos.py)."""
+    try:
+        import nubes_iconos
+        return nubes_iconos.disponible()
+    except ImportError:
         return False
 
 
@@ -1667,6 +1685,7 @@ def iniciar_interfaz():
             ver = version_rclone()
             fm = fusermount_bin()
             exploradores = detectar_exploradores()
+            con_iconos = iconos_disponibles()
             checks = [
                 ("Sistema detectado", True, "%s (gestor de paquetes: %s)" % (distro, gestor or "desconocido"),
                  "Usamos esto para decirte cómo instalar lo que falte."),
@@ -1698,6 +1717,11 @@ def iniciar_interfaz():
                 ("Explorador de archivos", bool(exploradores),
                  ", ".join(n for _, n in exploradores) or "Ninguno conocido detectado",
                  "Las nubes montadas se añaden a la barra lateral de tu explorador."),
+                ("Íconos de estado en los archivos", con_iconos,
+                 "Disponible" if con_iconos else "No disponible: falta gvfs (lo demás funciona igual)",
+                 "Un ícono sobre cada archivo dice si está sincronizado, solo en la nube o solo en "
+                 "este equipo. Los muestran Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt; "
+                 "Dolphin no."),
             ]
             todo_ok = True
             for fila, (nombre, ok, detalle, ayuda) in enumerate(checks):
@@ -2879,6 +2903,23 @@ los archivos añadidos recientemente. Se inicia solo al entrar a tu sesión.
   En GNOME necesitas la extensión «AppIndicator and KStatusNotifierItem Support» \
 (Ubuntu ya la trae). En KDE, XFCE, Cinnamon, MATE, LXQt y Budgie funciona directamente.
 
+Los íconos sobre tus archivos
+  En el explorador de archivos, cada archivo y carpeta de tus nubes lleva un ícono \
+pequeño que dice dónde está:
+  • Verde con ✔: SINCRONIZADO. Está en este equipo y en la nube, iguales.
+  • Nube azul: EN LA NUBE. Se descarga cuando lo abres, así que hace falta Internet.
+  • Computador naranja: EN LOCAL. Solo está en este equipo: todavía no se ha subido. \
+Espera a que cambie antes de apagar el equipo o desmontar la nube.
+  En una carpeta, el naranja quiere decir que dentro hay algo sin subir, y el verde que \
+todo lo de dentro está descargado. En las carpetas sincronizadas no verás la nube azul, \
+porque ahí todo está en el equipo.
+  Un archivo de una nube montada pasa a verde unos segundos después de cerrarlo, y \
+vuelve a la nube azul cuando se borra su copia temporal (24 horas sin usarlo).
+  Se pueden apagar en el menú del icono de nube: «Íconos en los archivos». Funcionan en \
+Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt; Dolphin no los muestra. \
+Necesitan que el icono del área de notificaciones esté en marcha y el paquete gvfs, que \
+casi todos los escritorios ya traen.
+
 ¿Qué pasa si cambio el mismo archivo en dos sitios?
   Se conserva la versión más reciente y la otra se guarda junto a ella con un número \
 añadido al nombre, para que no pierdas nada.
@@ -2955,6 +2996,7 @@ Uso desde la terminal
   nubes-rclone --desmontar-todo   desmonta todas las nubes
   nubes-rclone --bandeja          inicia el icono del área de notificaciones
   nubes-rclone --sincronizar-servicio   sincroniza sin icono (sin PyGObject)
+  nubes-rclone --quitar-iconos    quita los íconos de estado de todos los archivos
 """
 
 
@@ -2974,6 +3016,10 @@ def main(argv):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import nubes_bandeja
         return nubes_bandeja.main()
+    if "--quitar-iconos" in argv:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import nubes_iconos
+        return nubes_iconos.quitar_todo()
     if "-h" in argv or "--help" in argv:
         print(__doc__)
         return 0
