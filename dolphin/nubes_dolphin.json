@@ -1,0 +1,8 @@
+{
+    "KPlugin": {
+        "Name": "Íconos de estado de Lázaro Nubes",
+        "Description": "Muestra si cada archivo está sincronizado, en la nube o solo en este equipo",
+        "Icon": "nubes-rclone",
+        "License": "GPL"
+    }
+}

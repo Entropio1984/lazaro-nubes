@@ -19,6 +19,7 @@ Uso:
                                     (sincronización de carpetas locales)
     nubes_rclone.py --sincronizar-servicio
                                     sincroniza sin icono (servidores, sistemas mínimos)
+    nubes_rclone.py --quitar-iconos quita los íconos de estado de todos los archivos
 """
 
 import json
@@ -1023,7 +1024,8 @@ def olvidar_todo():
     Devuelve la lista de nubes que NO se pudieron desconectar del todo."""
     ajustes = cargar_ajustes()
     problemas = []
-    for nombre, _ in listar_remotos():
+    nombres = [nombre for nombre, _ in listar_remotos()]
+    for nombre in nombres:
         if not desmontar_a_la_fuerza(nombre, punto_montaje(nombre, ajustes)):
             # Se conserva la conexión para poder reintentarlo cuando se cierre el programa
             problemas.append(nombre)
@@ -1053,6 +1055,13 @@ def olvidar_todo():
             quitar_marcador(ruta)
         elif nombre not in problemas:
             problemas.append(nombre)
+
+    # gvfs guarda el nombre de cada archivo que llevó un ícono de estado
+    try:
+        import nubes_iconos
+        nubes_iconos.olvidar_nubes(punto_montaje(n, ajustes) for n in nombres)
+    except ImportError:
+        pass
 
     # Los listados de la sincronización (bisync) y el estado del icono tienen la
     # lista de archivos de la persona anterior. Si alguna nube no se pudo olvidar,
@@ -1338,6 +1347,27 @@ def gobject_disponible():
         return True
     except (ImportError, ValueError):
         return False
+
+
+def como_complemento_dolphin():
+    """Cómo se pone el complemento que muestra los íconos de estado en Dolphin."""
+    if os.path.isdir("/usr/share/lazaro"):     # Lázaro Linux lo trae como paquete
+        return "llega con «Actualizar el sistema»"
+    return "se instala con ./instalar.sh --dolphin"
+
+
+def faltas_iconos(exploradores):
+    """Qué falta para que esos exploradores muestren los íconos de estado (nubes_iconos.py)."""
+    try:
+        import nubes_iconos
+    except ImportError:
+        return ["Falta nubes_iconos.py."]
+    faltas = []
+    if set(exploradores) & nubes_iconos.CON_EMBLEMAS and not nubes_iconos.disponible():
+        faltas.append("Falta gvfs.")
+    if "dolphin" in exploradores and not nubes_iconos.complemento_dolphin():
+        faltas.append("A Dolphin le falta su complemento: %s." % como_complemento_dolphin())
+    return faltas
 
 
 def _linea_exec(argumento):
@@ -1630,14 +1660,7 @@ def iniciar_interfaz():
             self.marco_checks.pack(fill="x")
             self.marco_checks.columnconfigure(2, weight=1)
             self.detalles_req = []
-
-            def ajustar_detalles(evento):
-                # La columna de detalles usa el ancho que dejan el icono y el nombre
-                ancho = max(200, evento.width - 290)
-                for etiqueta in self.detalles_req:
-                    if etiqueta.winfo_exists():
-                        etiqueta.configure(wraplength=ancho)
-            self.marco_checks.bind("<Configure>", ajustar_detalles)
+            self.marco_checks.bind("<Configure>", self.ajustar_detalles)
 
             self.marco_instalar = ttk.LabelFrame(p, text=" Cómo instalar lo que falta ", padding=10)
             self.texto_instalar = tk.Text(self.marco_instalar, height=3, wrap="word",
@@ -1659,6 +1682,16 @@ def iniciar_interfaz():
                                               command=lambda: self.cuaderno.select(self.pest_con))
             self.boton_siguiente.pack(side="right")
 
+        def ajustar_detalles(self, _evento=None):
+            """La columna de detalles usa el ancho que dejan el icono y el nombre, que cambia
+            con la letra del tema."""
+            if self.marco_checks.winfo_width() <= 1 or not self.detalles_req:
+                return
+            ancho = self.marco_checks.winfo_width() - self.marco_checks.grid_bbox(2, 0)[0] - 26
+            for etiqueta in self.detalles_req:
+                if etiqueta.winfo_exists():
+                    etiqueta.configure(wraplength=max(200, ancho))
+
         def comprobar_requisitos(self):
             for w in self.marco_checks.winfo_children():
                 w.destroy()
@@ -1667,6 +1700,7 @@ def iniciar_interfaz():
             ver = version_rclone()
             fm = fusermount_bin()
             exploradores = detectar_exploradores()
+            sin_iconos = faltas_iconos([bin_ for bin_, _ in exploradores])
             checks = [
                 ("Sistema detectado", True, "%s (gestor de paquetes: %s)" % (distro, gestor or "desconocido"),
                  "Usamos esto para decirte cómo instalar lo que falte."),
@@ -1698,6 +1732,11 @@ def iniciar_interfaz():
                 ("Explorador de archivos", bool(exploradores),
                  ", ".join(n for _, n in exploradores) or "Ninguno conocido detectado",
                  "Las nubes montadas se añaden a la barra lateral de tu explorador."),
+                ("Íconos de estado en los archivos", not sin_iconos,
+                 " ".join(sin_iconos + ["Lo demás funciona igual."]) if sin_iconos else "Disponibles",
+                 "Un ícono sobre cada archivo dice si está sincronizado, solo en la nube o solo en "
+                 "este equipo. Los muestran Thunar, Nautilus, Nemo, Caja, PCManFM y PCManFM-Qt, y "
+                 "Dolphin con un complemento."),
             ]
             todo_ok = True
             for fila, (nombre, ok, detalle, ayuda) in enumerate(checks):
@@ -1707,9 +1746,7 @@ def iniciar_interfaz():
                 icono.grid(row=fila, column=0, sticky="w", padx=(0, 8), pady=3)
                 etiqueta = ttk.Label(self.marco_checks, text=nombre, font=(nt.FAMILIA, 10, "bold"))
                 etiqueta.grid(row=fila, column=1, sticky="w", pady=3)
-                detalle_etq = ttk.Label(self.marco_checks, text=detalle,
-                                        wraplength=max(200, self.marco_checks.winfo_width() - 290)
-                                        if self.marco_checks.winfo_width() > 1 else 560)
+                detalle_etq = ttk.Label(self.marco_checks, text=detalle, wraplength=560)
                 self.detalles_req.append(detalle_etq)
                 detalle_etq.grid(
                     row=fila, column=2, sticky="w", padx=12, pady=3)
@@ -1718,6 +1755,7 @@ def iniciar_interfaz():
                 if nombre in ("rclone", "Configuración de rclone", "FUSE (fusermount3)",
                               "Dispositivo /dev/fuse") and not ok:
                     todo_ok = False
+            self.ajustar_detalles()
 
             if todo_ok:
                 self.marco_instalar.pack_forget()
@@ -2835,7 +2873,8 @@ def iniciar_interfaz():
             texto.pack(fill="both", expand=True)
             texto.insert("1.0", TEXTO_AYUDA % {
                 "base": self.ajustes["carpeta_base"], "logs": DIR_LOGS,
-                "auto": ARCHIVO_AUTOSTART, "ajustes": ARCHIVO_AJUSTES})
+                "auto": ARCHIVO_AUTOSTART, "ajustes": ARCHIVO_AJUSTES,
+                "complemento": como_complemento_dolphin()})
             texto.configure(state="disabled")
 
     app = Aplicacion()
@@ -2878,6 +2917,24 @@ abrir la carpeta local o la nube en el navegador, sincronizar ahora, pausar y ve
 los archivos añadidos recientemente. Se inicia solo al entrar a tu sesión.
   En GNOME necesitas la extensión «AppIndicator and KStatusNotifierItem Support» \
 (Ubuntu ya la trae). En KDE, XFCE, Cinnamon, MATE, LXQt y Budgie funciona directamente.
+
+Los íconos sobre tus archivos
+  En el explorador de archivos, cada archivo y carpeta de tus nubes lleva un ícono \
+pequeño que dice dónde está:
+  • Verde con ✔: SINCRONIZADO. Está en este equipo y en la nube, iguales.
+  • Nube azul: EN LA NUBE. Se descarga cuando lo abres, así que hace falta Internet.
+  • Computador naranja: EN LOCAL. Solo está en este equipo: todavía no se ha subido. \
+Espera a que cambie antes de apagar el equipo o desmontar la nube.
+  En una carpeta, el naranja quiere decir que dentro hay algo sin subir, y el verde que \
+todo lo de dentro está descargado. En las carpetas sincronizadas no verás la nube azul, \
+porque ahí todo está en el equipo.
+  Un archivo de una nube montada pasa a verde unos segundos después de cerrarlo, y \
+vuelve a la nube azul cuando se borra su copia temporal (24 horas sin usarlo).
+  Se pueden apagar en el menú del icono de nube: «Íconos en los archivos». Solo se \
+actualizan mientras el icono del área de notificaciones esté en marcha.
+  Funcionan en Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt, que \
+necesitan el paquete gvfs (casi todos los escritorios ya lo traen), y en Dolphin (KDE \
+Plasma 6) con un complemento, que %(complemento)s
 
 ¿Qué pasa si cambio el mismo archivo en dos sitios?
   Se conserva la versión más reciente y la otra se guarda junto a ella con un número \
@@ -2955,6 +3012,7 @@ Uso desde la terminal
   nubes-rclone --desmontar-todo   desmonta todas las nubes
   nubes-rclone --bandeja          inicia el icono del área de notificaciones
   nubes-rclone --sincronizar-servicio   sincroniza sin icono (sin PyGObject)
+  nubes-rclone --quitar-iconos    quita los íconos de estado de todos los archivos
 """
 
 
@@ -2974,6 +3032,10 @@ def main(argv):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import nubes_bandeja
         return nubes_bandeja.main()
+    if "--quitar-iconos" in argv:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import nubes_iconos
+        return nubes_iconos.quitar_todo()
     if "-h" in argv or "--help" in argv:
         print(__doc__)
         return 0
