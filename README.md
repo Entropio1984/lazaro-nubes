@@ -149,14 +149,21 @@ Cada archivo y cada carpeta de tus nubes lleva encima un ícono que dice dónde 
 | Ícono | Archivo | Carpeta |
 |---|---|---|
 | <img src="imagenes/estado-sincronizado.svg" width="24" alt="Visto bueno verde"> **Sincronizado** | Está en este equipo y en la nube, iguales | Todo lo de dentro está sincronizado |
+| <img src="imagenes/estado-sincronizando.svg" width="24" alt="Flechas moradas"> **Sincronizando** | Se está subiendo o descargando en este momento | Dentro se está moviendo algo |
 | <img src="imagenes/estado-nube.svg" width="24" alt="Nube azul"> **En la nube** | Se descarga cuando lo abres: hace falta Internet | Dentro hay algo sin descargar |
 | <img src="imagenes/estado-local.svg" width="24" alt="Computador naranja"> **En local** | Solo está en este equipo: todavía no se ha subido | Dentro hay algo sin subir |
 
 <img src="imagenes/iconos-thunar.png" width="49%" alt="Thunar con los tres íconos de estado"> <img src="imagenes/iconos-dolphin.png" width="49%" alt="Dolphin con los tres íconos de estado">
 
-- Los íconos cambian solos. Un archivo que guardas en una nube montada se ve naranja
-  unos segundos, mientras se sube, y después verde. Si te quedas sin Internet, sigue en
-  naranja: **espera a que cambie antes de apagar el equipo o desmontar la nube**.
+- Los íconos cambian solos. Un archivo que guardas en una nube montada se ve naranja unos
+  segundos, después con flechas mientras se sube, y al final verde. Si te quedas sin
+  Internet, sigue en naranja. **Mientras veas el naranja o las flechas, no apagues el
+  equipo ni desmontes la nube.**
+- Al abrir un archivo de la nube verás las flechas mientras se descarga y el verde cuando
+  ya está completo. Los que tardan menos de un segundo pasan directamente a verde.
+- En una carpeta sincronizada, lo que falta por subir está en naranja hasta que la
+  siguiente sincronización empieza a copiar, y entonces lleva flechas hasta que termina.
+  Lo que llega de la nube también lleva flechas mientras tanto.
 - En las nubes montadas, un archivo verde vuelve a la nube azul cuando se borra su copia
   temporal (24 horas sin usarlo). En las carpetas sincronizadas no hay nube azul: todo
   está en el equipo.

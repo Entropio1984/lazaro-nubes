@@ -2921,15 +2921,17 @@ los archivos añadidos recientemente. Se inicia solo al entrar a tu sesión.
 Los íconos sobre tus archivos
   En el explorador de archivos, cada archivo y carpeta de tus nubes lleva un ícono \
 pequeño que dice dónde está:
-  • Verde con ✔: SINCRONIZADO. Está en este equipo y en la nube, iguales.
+  • Computador naranja: EN LOCAL. Solo está en este equipo: falta subirlo.
+  • Flechas moradas: SINCRONIZANDO. Se está subiendo o descargando en este momento.
   • Nube azul: EN LA NUBE. Se descarga cuando lo abres, así que hace falta Internet.
-  • Computador naranja: EN LOCAL. Solo está en este equipo: todavía no se ha subido. \
-Espera a que cambie antes de apagar el equipo o desmontar la nube.
-  En una carpeta, el naranja quiere decir que dentro hay algo sin subir, y el verde que \
-todo lo de dentro está descargado. En las carpetas sincronizadas no verás la nube azul, \
-porque ahí todo está en el equipo.
-  Un archivo de una nube montada pasa a verde unos segundos después de cerrarlo, y \
-vuelve a la nube azul cuando se borra su copia temporal (24 horas sin usarlo).
+  • Verde con ✔: SINCRONIZADO. Está en este equipo y en la nube, iguales.
+  Si ves el naranja o las flechas, espera a que cambien antes de apagar el equipo o \
+desmontar la nube. Si no hay Internet, lo que falta por subir se queda en naranja.
+  Una carpeta lleva el ícono de lo que tiene dentro: flechas si algo se está moviendo, \
+naranja si hay algo sin subir y verde si todo está descargado. En las carpetas \
+sincronizadas no verás la nube azul, porque ahí todo está en el equipo.
+  En una nube montada, un archivo verde vuelve a la nube azul cuando se borra su copia \
+temporal (24 horas sin usarlo).
   Se pueden apagar en el menú del icono de nube: «Íconos en los archivos». Solo se \
 actualizan mientras el icono del área de notificaciones esté en marcha.
   Funcionan en Thunar, Nautilus (Archivos), Nemo, Caja, PCManFM y PCManFM-Qt, que \
