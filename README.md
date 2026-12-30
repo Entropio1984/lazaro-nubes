@@ -153,7 +153,7 @@ Cada archivo y cada carpeta de tus nubes lleva encima un ícono que dice dónde 
 | <img src="imagenes/estado-nube.svg" width="24" alt="Nube azul"> **En la nube** | Se descarga cuando lo abres: hace falta Internet | Dentro hay algo sin descargar |
 | <img src="imagenes/estado-local.svg" width="24" alt="Computador naranja"> **En local** | Solo está en este equipo: todavía no se ha subido | Dentro hay algo sin subir |
 
-<img src="imagenes/iconos-thunar.png" width="49%" alt="Thunar con los tres íconos de estado"> <img src="imagenes/iconos-dolphin.png" width="49%" alt="Dolphin con los tres íconos de estado">
+<img src="imagenes/iconos-thunar.png" width="49%" alt="Thunar con los tres íconos de estado"> <img src="imagenes/iconos-dolphin.png" width="49%" alt="Dolphin con los cuatro íconos de estado">
 
 - Los íconos cambian solos. Un archivo que guardas en una nube montada se ve naranja unos
   segundos, después con flechas mientras se sube, y al final verde. Si te quedas sin
