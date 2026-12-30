@@ -6,6 +6,7 @@
 Cada archivo y carpeta de tus nubes lleva encima un ícono pequeño que dice dónde está:
 
   ✔ verde               sincronizado: está en este equipo y en la nube, iguales
+  flechas moradas       sincronizando: se está subiendo o descargando en este momento
   nube azul             en la nube: se descarga cuando lo abres (hace falta Internet)
   computador naranja    en local: solo está en este equipo, todavía no se ha subido
 
@@ -17,12 +18,16 @@ estado por un canal local.
 
 De dónde sale el estado:
 - Nube montada: por cada archivo que se abre, rclone apunta en ~/.cache/rclone/vfsMeta qué
-  partes ya descargó y si falta subirlo. Lo que no está ahí, está solo en la nube.
+  partes ya descargó y si falta subirlo. Lo que no está ahí, está solo en la nube. Lo que
+  se está moviendo en este momento lo dice el propio rclone por su canal de control.
 - Carpeta sincronizada: se compara con la lista que dejó la última sincronización en
-  ~/.cache/rclone/bisync. Lo que no está en la lista, o cambió después, no se ha subido.
+  ~/.cache/rclone/bisync. Lo que no está en la lista, o cambió después, no se ha subido:
+  está en local hasta que la siguiente sincronización empieza a copiar.
+Sin Internet nada está en camino, aunque rclone lo siga intentando: se queda en local.
 
 Solo se atienden las carpetas que un explorador tiene abiertas en pantalla, y solo cuando
-el kernel avisa (inotify) de que algo cambió: mientras tanto no se gasta procesador.
+el kernel avisa (inotify) de que algo cambió: mientras tanto no se gasta procesador. A
+rclone solo se le pregunta mientras queda algo por subir o bajar.
 
 Lo usa el icono del área de notificaciones (nubes_bandeja.py). A mano:
     nubes_iconos.py --quitar        quita los íconos de todos los archivos (al desinstalar)
@@ -40,6 +45,7 @@ import socket
 import stat
 import struct
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter, OrderedDict, namedtuple
@@ -56,14 +62,16 @@ try:
 except (ImportError, ValueError):
     Gio = GLib = None
 
-SINCRONIZADO, NUBE, LOCAL = "sincronizado", "nube", "local"
+SINCRONIZADO, SINCRONIZANDO, NUBE, LOCAL = "sincronizado", "sincronizando", "nube", "local"
 EMBLEMAS = {SINCRONIZADO: "emblem-nubes-sincronizado",
+            SINCRONIZANDO: "emblem-nubes-sincronizando",
             NUBE: "emblem-nubes-nube",
             LOCAL: "emblem-nubes-local"}
 NUESTROS = frozenset(EMBLEMAS.values())
 # Exploradores que dibujan los emblemas de gvfs
 CON_EMBLEMAS = {"thunar", "nautilus", "nemo", "caja", "pcmanfm", "pcmanfm-qt"}
 SIGNIFICADO = [(SINCRONIZADO, "Sincronizado: en este equipo y en la nube"),
+               (SINCRONIZANDO, "Sincronizando: subiendo o descargando ahora"),
                (NUBE, "En la nube: se descarga al abrirlo"),
                (LOCAL, "En local: solo en este equipo, aún sin subir")]
 
@@ -75,6 +83,15 @@ DIBUJOS = {
         '<circle cx="32" cy="32" r="28" fill="#16a34a" stroke="#fff" stroke-width="6"/>'
         '<path d="M19 33l9.5 9.5L45 23" stroke="#fff" stroke-width="8" fill="none" '
         'stroke-linecap="round" stroke-linejoin="round"/>',
+    "emblem-nubes-sincronizando":
+        '<circle cx="32" cy="32" r="27" fill="#fff"/>'
+        '<path d="M53.6 11.2L37.0 27.1L55.4 29.6z'
+        'M10.4 52.8L27.0 36.9L8.6 34.4z" fill="#fff" stroke="#fff" '
+        'stroke-width="6" stroke-linejoin="round"/>'
+        '<path d="M13.6 30.1A18.5 18.5 0 0 1 46.8 20.9'
+        'M50.4 33.9A18.5 18.5 0 0 1 17.2 43.1" stroke="#7c3aed" stroke-width="10" fill="none"/>'
+        '<path d="M53.6 11.2L37.0 27.1L55.4 29.6z'
+        'M10.4 52.8L27.0 36.9L8.6 34.4z" fill="#7c3aed"/>',
     "emblem-nubes-nube":
         '<path d="M16 54a14.5 14.5 0 0 1-1.5-28.9A20.5 20.5 0 0 1 50 23.5 15.5 15.5 0 0 1 '
         '47.5 54z" fill="#2563eb" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>',
@@ -92,6 +109,11 @@ TOLERANCIA = 2               # segundos: Dropbox y las memorias USB redondean la
 PAUSAS = (0.3, 1.0, 3.0)     # cuándo mirar si la carpeta recién abierta está en pantalla
 AGRUPAR = 0.4                # segundos que se juntan los cambios antes de atenderlos
 REPETIR = 2.0                # como mucho se repasa una carpeta entera cada tanto
+PREGUNTAR = 1.0              # cada cuánto se le pregunta a rclone qué está subiendo o bajando
+PREGUNTAR_LENTO = 5.0        # ... si hay algo por subir pero no se mueve (sin Internet)
+SEGUIR = 15                  # segundos que se sigue preguntando después del último cambio
+REINTENTO = 256 * 1024       # bytes: tras un fallo, menos que esto no ha salido del equipo
+ATASCO = 120                 # segundos sin que pase nada para dejar de darlo por «en camino»
 MAX_VIGILADAS = 400          # carpetas vigiladas por nube (el kernel tiene un límite)
 MAX_DUDOSAS = 64             # carpetas recién abiertas que se siguen a la vez
 MAX_DOLPHIN = 40             # carpetas por nube que se atienden para Dolphin
@@ -386,6 +408,16 @@ def misma_version(huella, tam, mtime):
     return abs(fecha - mtime) <= TOLERANCIA
 
 
+def se_ven_huecos(carpeta):
+    """True si en ese disco se puede saber qué partes de un archivo faltan por escribir."""
+    try:
+        with tempfile.TemporaryFile(dir=carpeta) as f:
+            f.truncate(1 << 20)
+            return os.lseek(f.fileno(), 0, os.SEEK_HOLE) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 class FuenteMontada:
     """Estado de los archivos de una nube montada, según la caché de rclone."""
 
@@ -395,20 +427,25 @@ class FuenteMontada:
         self.nombre = nombre
         self.meta = None
         self.leidos = {}              # archivo -> (firma, lo que dice rclone)
+        self.en_camino = set()        # los que rclone está subiendo o bajando ahora mismo
+        self.avances = {}             # archivo -> (bytes que lleva, desde cuándo, si ya falló)
+        self.a_medias = {}            # archivo -> tamaño: descargados solo en parte
         self.ino = None
         self.wds = {}                 # vigilancia -> carpeta (relativa)
 
     # -------------------------- caché de rclone --------------------------
-    def _buscar_meta(self):
-        """Dónde apunta rclone el estado de esta nube. Se le pregunta a él (la ruta cambia
-        si la conexión se montó con otras opciones); si no contesta, la de siempre."""
-        datos = _preguntar_rclone(self.nombre, "vfs/stats")
-        ruta = (datos.get("diskCache") or {}).get("pathMeta")
-        return ruta or os.path.join(CACHE_RCLONE, "vfsMeta", self.nombre)
+    def _buscar_cache(self):
+        """Dónde apunta rclone el estado de esta nube y dónde guarda lo descargado. Se le
+        pregunta a él (la ruta cambia si la conexión se montó con otras opciones); si no
+        contesta, las de siempre."""
+        disco = _preguntar_rclone(self.nombre, "vfs/stats").get("diskCache") or {}
+        return (disco.get("pathMeta") or os.path.join(CACHE_RCLONE, "vfsMeta", self.nombre),
+                disco.get("path") or os.path.join(CACHE_RCLONE, "vfs", self.nombre))
 
     def preparar(self, ino):
         self.ino = ino
-        self.meta = self._buscar_meta()
+        self.meta, self.copias = self._buscar_cache()
+        self.huecos = se_ven_huecos(os.path.dirname(self.copias))
         self._vigilar_rama("")
 
     def _vigilar_rama(self, rel):
@@ -465,20 +502,70 @@ class FuenteMontada:
                 time.sleep(0.03)      # rclone lo está escribiendo en este momento
         return None
 
+    # ---------------------- lo que se está moviendo ----------------------
+    def movimientos(self):
+        """Pregunta a rclone qué está subiendo o bajando. Devuelve los archivos que empezaron
+        o terminaron desde la última vez."""
+        reloj, ahora, avances = time.monotonic(), set(), {}
+        for t in _preguntar_rclone(self.nombre, "core/stats").get("transferring") or ():
+            rel, lleva = t.get("name") or "", t.get("bytes") or 0
+            antes, desde, fallo = self.avances.get(rel, (0, reloj, False))
+            # Sin Internet rclone sigue insistiendo y lo da por «en curso», pero no sale nada
+            # del equipo: el contador no arranca, o vuelve atrás en cada intento y se atasca.
+            # Al bajar no es un fallo: es que ahora se está leyendo otra parte del archivo.
+            if lleva < antes:
+                fallo = bool((self._leer(rel) or {}).get("Dirty"))
+            elif lleva >= REINTENTO:
+                fallo = False
+            if lleva != antes:
+                desde = reloj
+            avances[rel] = (lleva, desde, fallo)
+            if rel and lleva and not fallo and reloj - desde < ATASCO:
+                ahora.add(rel)
+        cambiaron, self.en_camino, self.avances = ahora ^ self.en_camino, ahora, avances
+        # Los pequeños se bajan entre una pregunta y la siguiente: no se llegan a ver en camino
+        cambiaron |= {rel for rel, tam in self.a_medias.items()
+                      if rel not in ahora and self._sin_huecos(rel, tam)}
+        return cambiaron
+
+    def espera(self, reciente):
+        """Segundos hasta volver a preguntar, o None si ya no queda nada por moverse."""
+        if self.en_camino or reciente:
+            return PREGUNTAR
+        disco = _preguntar_rclone(self.nombre, "vfs/stats").get("diskCache") or {}
+        quedan = self.avances or disco.get("uploadsQueued") or disco.get("uploadsInProgress")
+        return PREGUNTAR_LENTO if quedan else None
+
     # ------------------------------ estado ------------------------------
+    def _sin_huecos(self, rel, tam):
+        """True si la copia ya está entera. rclone no lo apunta hasta unos segundos después de
+        que se cierre el archivo; mientras tanto, lo que falta por bajar son huecos."""
+        if not self.huecos:
+            return False
+        try:
+            with open(os.path.join(self.copias, rel), "rb", buffering=0) as f:
+                return (os.fstat(f.fileno()).st_size >= tam
+                        and os.lseek(f.fileno(), 0, os.SEEK_HOLE) >= tam)
+        except OSError:
+            return False
+
     def archivo(self, rel, tam, mtime):
-        datos = self._leer(rel)
-        if not datos:
-            return NUBE
+        datos = self._leer(rel) or {}
+        self.a_medias.pop(rel, None)
         if datos.get("Dirty"):
-            return LOCAL
-        if (misma_version(datos.get("Fingerprint"), tam, mtime)
-                and descargado_entero(datos.get("Rs"), datos.get("Size", 0))):
-            return SINCRONIZADO
-        return NUBE
+            return SINCRONIZANDO if rel in self.en_camino else LOCAL
+        if datos and misma_version(datos.get("Fingerprint"), tam, mtime):
+            if (descargado_entero(datos.get("Rs"), datos.get("Size", 0))
+                    or (rel not in self.en_camino and self._sin_huecos(rel, tam))):
+                return SINCRONIZADO
+            self.a_medias[rel] = tam
+        return SINCRONIZANDO if rel in self.en_camino else NUBE
 
     def carpeta(self, rel, listar_en):
-        """En local si dentro hay algo por subir; sincronizada si está todo descargado."""
+        """Sincronizando si dentro se mueve algo; en local si hay algo por subir;
+        sincronizada si está todo descargado."""
+        if any(r.startswith(rel + "/") for r in self.en_camino):
+            return SINCRONIZANDO
         hay = False
         for raiz, _dirs, nombres in os.walk(os.path.join(self.meta, rel)):
             for n in nombres:
@@ -506,7 +593,8 @@ class FuenteMontada:
         return ()
 
     def descansar(self):
-        pass
+        """Ningún explorador muestra la nube: al volver se pregunta todo otra vez."""
+        self.en_camino, self.avances, self.a_medias = set(), {}, {}
 
     def candidatas(self):
         """Carpetas con algo descargado: es fácil que se vuelvan a abrir."""
@@ -575,29 +663,36 @@ class FuenteSincronizada:
 
     def __init__(self, nombre, raiz, en_curso):
         self.nombre, self.raiz, self.en_curso = nombre, raiz, en_curso
+        self.desde = 0.0              # cuándo empezó la sincronización en curso
+        self.en_camino = False        # True cuando ya está copiando
         self.firma = None             # de la lista leída
         self.archivos, self.carpetas = {}, set()
         self.pendientes = None        # lo que falta por subir (None: sin calcular)
         self.con_pendientes = Counter()
 
     # -------------------------- lista de rclone --------------------------
-    def _buscar_lista(self):
+    def _listas(self, cual):
+        """Las que tiene rclone de esta carpeta y esta nube: [(ruta, os.stat)]."""
         carpeta = os.path.join(CACHE_RCLONE, "bisync")
         patron = re.compile(
             re.escape(_nombre_bisync(self.raiz)) + r"\.\." + re.escape(_nombre_bisync(self.nombre)) +
-            r"(\{[^}]*\})?_?\.path1\.lst(-err)?")
-        mejor = None
+            r"(\{[^}]*\})?_?\." + cual)
+        listas = []
         try:
             for n in os.listdir(carpeta):
                 if patron.fullmatch(n):
-                    st = os.stat(os.path.join(carpeta, n))
-                    # Tras un fallo grave rclone la aparta con «-err»: sirve si no hay otra
-                    orden = (not n.endswith("-err"), st.st_mtime_ns)
-                    if mejor is None or orden > mejor[0]:
-                        mejor = (orden, os.path.join(carpeta, n),
-                                 (n, st.st_mtime_ns, st.st_size, st.st_ino))
+                    listas.append((os.path.join(carpeta, n), os.stat(os.path.join(carpeta, n))))
         except OSError:
-            pass
+            pass                      # todavía no hay ninguna, o la está cambiando
+        return listas
+
+    def _buscar_lista(self):
+        mejor = None
+        for ruta, st in self._listas(r"path1\.lst(-err)?"):
+            # Tras un fallo grave rclone la aparta con «-err»: sirve si no hay otra
+            orden = (not ruta.endswith("-err"), st.st_mtime_ns)
+            if mejor is None or orden > mejor[0]:
+                mejor = (orden, ruta, (ruta, st.st_mtime_ns, st.st_size, st.st_ino))
         return mejor[1:] if mejor else (None, None)
 
     def al_dia(self):
@@ -616,21 +711,38 @@ class FuenteSincronizada:
         self.pendientes, self.con_pendientes = set(), Counter()
         return self._buscar_pendientes("")
 
+    # ---------------------- lo que se está moviendo ----------------------
+    def movimientos(self):
+        """Lo que falta por subir, cuando la sincronización en curso empieza a copiar. Antes
+        solo compara, y sin Internet no pasa de ahí: rclone deja la lista nueva de la nube
+        («path2.lst-new») cuando ha terminado de leerla."""
+        copiando = self.en_curso() and any(st.st_mtime >= self.desde - 1
+                                           for _ruta, st in self._listas(r"path2\.lst-new"))
+        if copiando == self.en_camino:
+            return ()
+        self.en_camino = copiando
+        return tuple(self.pendientes or ())
+
+    def espera(self, _reciente):
+        return PREGUNTAR if self.en_curso() and not self.en_camino else None
+
     # ------------------------------ estado ------------------------------
     def _subido(self, rel, tam, mtime):
         previo = self.archivos.get(rel)
         return bool(previo and previo[0] == tam and abs(previo[1] - mtime) <= TOLERANCIA)
 
+    def _falta(self):
+        """Estado de lo que no está en la lista. Mientras se copia está en camino, tanto si es
+        de aquí y se sube como si acaba de llegar de la nube. La lista solo cambia al terminar
+        bien: si algo falla, vuelve a verse en local."""
+        return SINCRONIZANDO if self.en_camino else LOCAL
+
     def archivo(self, rel, tam, mtime):
-        if self._subido(rel, tam, mtime):
-            return SINCRONIZADO
-        # Mientras se sincroniza no se sabe si un archivo nuevo es de aquí o acaba de llegar
-        # de la nube: se decide al terminar
-        return LOCAL if rel in self.pendientes or not self.en_curso() else None
+        return SINCRONIZADO if self._subido(rel, tam, mtime) else self._falta()
 
     def carpeta(self, rel, _listar_en):
         if self.con_pendientes[rel] or rel in self.pendientes:
-            return LOCAL
+            return self._falta()
         return None if self.en_curso() and rel not in self.carpetas else SINCRONIZADO
 
     # ----------------------- lo que falta por subir -----------------------
@@ -671,8 +783,7 @@ class FuenteSincronizada:
                 return
         except OSError:
             return
-        if not nueva or not self.en_curso():
-            self._apuntar(rel, nueva)
+        self._apuntar(rel, nueva)
 
     # ------------------------------ avisos ------------------------------
     def preparar(self, ino):
@@ -698,7 +809,7 @@ class FuenteSincronizada:
 
     def descansar(self):
         """Ningún explorador muestra la carpeta: se suelta la memoria de la lista."""
-        self.firma, self.pendientes = None, None
+        self.firma, self.pendientes, self.en_camino = None, None, False
         self.archivos, self.carpetas, self.con_pendientes = {}, set(), Counter()
 
     def candidatas(self):
@@ -956,6 +1067,8 @@ class Vigia(threading.Thread):
         self.plazo_cambios = 0.0
         self.nuevos = OrderedDict()   # últimos archivos que llegaron a una carpeta vigilada
         self.todo = False
+        self.pregunta = None          # cuándo volver a mirar qué se está subiendo o bajando
+        self.seguir_hasta = 0.0
 
     # --------------- órdenes desde otros hilos (nunca esperan) ---------------
     def avisar(self, que, dato=None):
@@ -1032,6 +1145,8 @@ class Vigia(threading.Thread):
         plazos = [cuando for cuando, _ in self.dudosas.values()]
         if self.cambiados:
             plazos.append(self.plazo_cambios)
+        if self.pregunta is not None:
+            plazos.append(self.pregunta)
         if not plazos:
             return None
         return max(0, int((min(plazos) - time.monotonic()) * 1000) + 1)
@@ -1055,6 +1170,9 @@ class Vigia(threading.Thread):
                 self._cambio(dato)
             elif que == "mostrar":
                 self._suscribir(*dato)
+            elif que == "empieza":
+                self.fuente.desde = dato
+                self._seguir()
             elif que == "todo":
                 self.todo = True
         descontadas = set()
@@ -1066,6 +1184,7 @@ class Vigia(threading.Thread):
             if de_la_cache is not None:
                 for rel in de_la_cache:
                     self._cambio(rel)
+                self._seguir()
                 continue
             carpeta = self.dirs.get(wd)
             if carpeta is None:
@@ -1130,6 +1249,24 @@ class Vigia(threading.Thread):
             vieja, _ = self.dudosas.popitem(last=False)
             if vieja in self.temporales:
                 self._soltar(vieja)
+
+    def _seguir(self):
+        """Quizá algo empiece a subir o a bajar: se mira enseguida y durante un rato."""
+        ahora = time.monotonic()
+        self.seguir_hasta = ahora + SEGUIR
+        pronto = ahora + PREGUNTAR / 4
+        self.pregunta = min(self.pregunta or pronto, pronto)
+
+    def _preguntar(self):
+        if not self._mostradas():
+            self.pregunta = None
+            self.fuente.descansar()
+            return
+        for rel in self.fuente.movimientos():
+            self._cambio(rel)
+        ahora = time.monotonic()
+        espera = self.fuente.espera(ahora < self.seguir_hasta)
+        self.pregunta = None if espera is None else ahora + espera
 
     def _cambio(self, rel):
         if not self.cambiados:
@@ -1218,6 +1355,8 @@ class Vigia(threading.Thread):
         vencidas = [rel for rel, (cuando, _) in self.dudosas.items() if cuando <= ahora]
         if vencidas:
             self._mirar(vencidas)
+        if self.pregunta is not None and ahora >= self.pregunta:
+            self._preguntar()
         if self.cambiados and ahora >= self.plazo_cambios:
             self._marcar_cambiados()
         elif self.por_marcar:
@@ -1278,6 +1417,7 @@ class Vigia(threading.Thread):
                         self.por_marcar.move_to_end(rel, last=False)
                         return
         self.repasadas[rel] = time.monotonic()
+        self._seguir()                               # quizá ya se estaba subiendo algo
         if self.con_gvfs:
             self.registro.anotar(self.raiz, self.nombre, self.montada, rel)
 
@@ -1430,11 +1570,11 @@ class Iconos:
                     self.canal.raiz(raiz, True)
         for raiz in set(self.fallos) - set(actuales):
             del self.fallos[raiz]                    # al volver a montarla se intenta de nuevo
-        # Al terminar una sincronización cambia el estado de muchos archivos
+        # Al empezar y al terminar una sincronización cambia el estado de muchos archivos
         ahora = {raiz for raiz, nombre in sincronizadas.items() if self.en_curso(nombre)}
-        for raiz in self.sincronizando - ahora:
+        for raiz in self.sincronizando ^ ahora:
             if raiz in self.vigias:
-                self.vigias[raiz].avisar("todo")
+                self.vigias[raiz].avisar("empieza" if raiz in ahora else "todo", time.time())
         self.sincronizando = ahora
         self._limpiar_viejas(montadas, sincronizadas, conexiones, activo)
         self.registro.guardar()
